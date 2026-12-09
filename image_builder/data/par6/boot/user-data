@@ -4,7 +4,8 @@
 # No user is made here. The robot's user and its default password are already in the image (par6
 # scripts/phase1-target), because the runtime lives in that user's home folder. The empty list also keeps
 # cloud-init from making the base image's own default user (`ubuntu`).
-# The password is public (it is in the documentation), so change it: log in and run `passwd`.
+# The password is public (it is in the documentation), so change it: the dashboard shows a red banner with
+# "Change the password…" until it is changed (RCB-Runtime gui_password.py), or log in and run `passwd`.
 users: []
 
 # Password logins over SSH are ON, so a box with no screen and keyboard can be reached. The stock image has them

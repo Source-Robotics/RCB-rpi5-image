@@ -2,14 +2,16 @@
 # par6 profile, on the build host, after every profile's packages are in the image: the boot partition and the
 # files the runtime's own setup script writes.
 #
+#   0. the bundle    the runtime's release bundle (config.ini RCB_BUNDLE_URL, checked against RCB_BUNDLE_SHA256): the
+#                    same file a box installs as an update. Its runtime files are read here for steps 1-4 and 7.
 #   1. config.txt    the reference robot's boot settings (RCB-Runtime system_setup/boot_config.txt)
 #   2. cmdline.txt   no serial console on the UART the control board uses
 #   3. device trees  the SD card at DDR50 without periodic re-tuning   } applied by the runtime's own
 #   4. /etc          the runtime's sudo rule, the journal / syslog limits } scripts/setup_system.sh
 #   5. user-data     the first boot's settings (cloud-init)
-#   6. the runtime   its files into the user's home folder, and its Python packages (the wheelhouse) into a
-#                    temporary folder for phase2-target, which makes the Python environment and the service
-#   7. the PAR6 description package (URDFs and meshes) next to the runtime, where the runtime looks for it
+#   6. the bundle into a temporary folder of the image, with the updater: phase2-target installs it with the
+#                    updater's first-install (the runtime, its Python environment, the description package)
+#   7. the PAR6 description package in the bundle: checked here (the URDFs, the version the runtime wants)
 #
 # It runs after phase1-target so that nothing installed there can put the stock device trees back.
 
@@ -21,13 +23,31 @@ fail() { echo "par6 phase2-host: $*" >&2; exit 1; }
 
 [ -d "$BOOT" ] || fail "no boot partition at $BOOT"
 
-# The runtime at the fixed commit: its setup script and reference files are used here, and step 6 copies it
-# into the image.
-RUNTIME="$CACHE_DIR/RCB-Runtime"
-[ -d "$RUNTIME/.git" ] || git clone --quiet "$RCB_RUNTIME_URL" "$RUNTIME"
-git -C "$RUNTIME" fetch --quiet origin
-git -C "$RUNTIME" checkout --quiet --detach "$RCB_RUNTIME_REF"
-echo "RCB-Runtime at $(git -C "$RUNTIME" rev-parse HEAD)"
+# ---------------------------------------------------------------- 0. the bundle
+# "One bundle used two ways" (the image plan, 2026-12-09): the image installs the runtime from the release bundle a
+# box gets as an update, not from a git clone, its own Python wheels and its own copy of the description package.
+# A box made from this image starts as if the updater had installed it (RCB-Runtime updater/rcb_update.py).
+[ -n "$RCB_BUNDLE_URL" ] && [ -n "$RCB_BUNDLE_SHA256" ] || fail "config.ini names no RCB_BUNDLE_URL / RCB_BUNDLE_SHA256"
+BUNDLE_NAME="$(basename "$RCB_BUNDLE_URL")"
+case "$BUNDLE_NAME" in *.rcb) ;; *) fail "RCB_BUNDLE_URL does not end in a .rcb file: $RCB_BUNDLE_URL" ;; esac
+BUNDLE="$CACHE_DIR/bundles/$BUNDLE_NAME"
+mkdir -p "$CACHE_DIR/bundles"
+if [ ! -f "$BUNDLE" ] || [ "$(sha256sum "$BUNDLE" | cut -d' ' -f1)" != "$RCB_BUNDLE_SHA256" ]; then
+  curl -fsSL --retry 3 -o "$BUNDLE.part" "$RCB_BUNDLE_URL" || fail "cannot download $RCB_BUNDLE_URL"
+  mv "$BUNDLE.part" "$BUNDLE"
+fi
+[ "$(sha256sum "$BUNDLE" | cut -d' ' -f1)" = "$RCB_BUNDLE_SHA256" ] \
+  || fail "$BUNDLE_NAME: its SHA-256 is not RCB_BUNDLE_SHA256 (config.ini)"
+# What the bundle says it is (its signed part), and its runtime and description package for the steps below.
+UNPACKED="$(mktemp -d)"
+trap 'rm -rf "$UNPACKED"' EXIT
+tar -xf "$BUNDLE" -C "$UNPACKED" signed.json
+BUNDLE_ID="$(python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); print(m["version"] + "-" + m["commit"][:12])' \
+  "$UNPACKED/signed.json")"
+tar -xOf "$BUNDLE" payload.tar.gz | tar -xz -C "$UNPACKED" runtime description
+RUNTIME="$UNPACKED/runtime"
+[ -f "$RUNTIME/RELEASE.json" ] && [ -f "$RUNTIME/updater/rcb_update.py" ] || fail "$BUNDLE_NAME has no runtime with the updater"
+echo "bundle: $BUNDLE_NAME = RCB-Runtime $BUNDLE_ID ($(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("ref"))' "$RUNTIME/RELEASE.json"))"
 
 # ---------------------------------------------------------------- 1. config.txt
 # The whole file is the reference robot's: can0 (mcp2515-can0 on spi0-1cs), I2C for the OLED and the UART to the
@@ -37,7 +57,7 @@ REF_CONFIG="$RUNTIME/system_setup/boot_config.txt"
 [ -f "$BOOT/config.txt.stock" ] || cp "$BOOT/config.txt" "$BOOT/config.txt.stock"
 {
   echo "# RCB robot box: the boot settings of the reference robot"
-  echo "# (RCB-Runtime system_setup/boot_config.txt, commit $RCB_RUNTIME_REF)."
+  echo "# (RCB-Runtime system_setup/boot_config.txt, release $BUNDLE_ID)."
   echo "# The image's original file is config.txt.stock."
   tr -d '\r' < "$REF_CONFIG" | grep -v -E '^[[:space:]]*(#|$)'
 } > "$BOOT/config.txt"
@@ -62,7 +82,7 @@ echo "cmdline.txt: $(cat "$BOOT/cmdline.txt")"
 # copied into the image. It also renders the robot service into the copy; that is left behind, because here the
 # script sees the build host's path of the runtime. phase2-target runs it again inside the image for the service.
 SCRATCH="$(mktemp -d)"
-trap 'rm -rf "$SCRATCH"' EXIT
+trap 'rm -rf "$SCRATCH" "$UNPACKED"' EXIT
 mkdir -p "$SCRATCH/boot/firmware" "$SCRATCH/etc/logrotate.d"
 cp "$BOOT/config.txt" "$BOOT/cmdline.txt" "$SCRATCH/boot/firmware/"
 ls "$BOOT"/bcm2712*-rpi-5-b.dtb > /dev/null 2>&1 || fail "no Raspberry Pi 5 device tree in $BOOT"
@@ -121,53 +141,35 @@ echo "logs: journal 200 MB, logrotate hourly"
 cp "$PROFILE_DIR/boot/user-data" "$BOOT/user-data"
 echo "user-data: the first boot makes no user ($RCB_USER is already in the image) and turns SSH password login on"
 
-# ---------------------------------------------------------------- 6. the runtime and its Python packages
-# The runtime goes where today's robots have it. Its files are the git checkout at the fixed commit (HEAD is
-# detached), .git included. phase2-target hands them to the user and builds .venv from the wheelhouse.
+# ---------------------------------------------------------------- 6. the bundle, for phase2-target
+# The runtime goes where today's robots have it. phase2-target runs the updater's first-install from this folder as
+# the robot's user: the release unpacked in the updater's store, its Python environment made from the bundle's
+# wheels (no network, no compiler), the runtime folder, the start script, the description package.
 case "$RCB_RUNTIME_DIR" in
   "/home/$RCB_USER/"*) ;;
   *) fail "RCB_RUNTIME_DIR ($RCB_RUNTIME_DIR) is not inside /home/$RCB_USER" ;;
 esac
 [ -d "$CHROOT_PATH/home/$RCB_USER" ] || fail "no /home/$RCB_USER in the image (phase1-target makes the user)"
-
-# The wheelhouse: every Python package of the runtime as a ready-made file, so nothing is downloaded or
-# compiled here or on the robot (python-packages/build-wheelhouse.sh). It must be the one built for THIS
-# requirements.txt.
-WHEELS="$CACHE_DIR/wheelhouse"
-if [ ! -f "$WHEELS/MANIFEST.txt" ] || [ ! -f "$WHEELS/SHA256SUMS" ]; then
-  fail "no wheelhouse in $WHEELS. Build it on an arm64 machine with python-packages/build-wheelhouse.sh, or unpack the CI's artifact rcb-wheelhouse-cp311-aarch64 there."
-fi
-( cd "$WHEELS" && sha256sum --check --quiet SHA256SUMS ) || fail "the wheelhouse does not match its own checksum list"
-REQ_SHA="$(sha256sum "$RUNTIME/requirements.txt" | cut -d' ' -f1)"
-grep -q "sha256 $REQ_SHA" "$WHEELS/MANIFEST.txt" \
-  || fail "the wheelhouse was built for another requirements.txt (this runtime's is $REQ_SHA)"
-echo "wheelhouse: $(find "$WHEELS" -maxdepth 1 -name '*.whl' | wc -l) wheels, made for this requirements.txt"
-
-mkdir -p "$CHROOT_PATH$RCB_RUNTIME_DIR" "$CHROOT_PATH/var/tmp/rcb-wheelhouse"
-rsync -a --delete "$RUNTIME/" "$CHROOT_PATH$RCB_RUNTIME_DIR/"
-rsync -a --delete "$WHEELS/" "$CHROOT_PATH/var/tmp/rcb-wheelhouse/"
-echo "runtime: $RCB_RUNTIME_DIR at $(git -C "$RUNTIME" rev-parse --short HEAD)"
+[ ! -e "$CHROOT_PATH$RCB_RUNTIME_DIR" ] || fail "$RCB_RUNTIME_DIR exists in the image already"
+TODO="$CHROOT_PATH/var/tmp/rcb-bundle"
+rm -rf "$TODO"
+mkdir -p "$TODO"
+cp "$BUNDLE" "$TODO/$BUNDLE_NAME"
+cp -r "$RUNTIME/updater" "$TODO/updater"
+echo "$RCB_BUNDLE_SHA256" > "$TODO/SHA256"
+chmod -R a+rX "$TODO"
+echo "runtime: $BUNDLE_ID, installed in $RCB_RUNTIME_DIR by phase2-target"
 
 # ---------------------------------------------------------------- 7. the PAR6 description package
-# The URDFs and meshes of the arm and its grippers. They are not in the runtime's repository: the runtime looks
-# for them next to its own folder (project_paths.py, PAR6_DESCRIPTION_DIR). The dashboard's Gripper tab shows the
-# jaws from these meshes, and its versions card compares the package's version with the minimum in the robot's
-# XML file. Without the package the dashboard still runs and logs/gui.log says "jaw view unavailable" (seen on a
-# card of the image without it, 2026-12-09).
-DESCR="$CACHE_DIR/robot_descriptions"
-if [ ! -d "$DESCR/.git" ]; then
-  git init --quiet "$DESCR"
-  git -C "$DESCR" remote add origin "$RCB_DESCRIPTION_URL"
-  git -C "$DESCR" sparse-checkout set urdf/par6_description
-fi
-git -C "$DESCR" fetch --quiet --depth 1 origin "$RCB_DESCRIPTION_REF"
-git -C "$DESCR" checkout --quiet --detach FETCH_HEAD
-[ "$(git -C "$DESCR" rev-parse HEAD)" = "$RCB_DESCRIPTION_REF" ] || fail "the description package is not at $RCB_DESCRIPTION_REF"
-
-PKG="$DESCR/urdf/par6_description"
-[ -f "$PKG/package.xml" ] && [ -d "$PKG/meshes" ] || fail "no urdf/par6_description (package.xml, meshes) at that commit"
-# The two URDFs the dashboard's jaw view reads (gui_jaw_view.py, URDF_OF).
-for urdf in par6_msg.urdf par6_ssg48.urdf; do
+# The URDFs and meshes of the arm and its grippers, in the bundle (RCB-Runtime release/description.txt names the
+# commit). They are not in the runtime's repository: the runtime looks for them next to its own folder
+# (project_paths.py, PAR6_DESCRIPTION_DIR), where first-install puts them. The dashboard's Gripper tab shows the jaws
+# from these meshes, and its versions card compares the package's version with the minimum in the robot's XML file.
+# Without the package the dashboard still runs and logs/gui.log says "jaw view unavailable" (seen on a card of the
+# image without it, 2026-12-09). Checked here: the two URDFs the jaw view reads, and the version.
+PKG="$UNPACKED/description/par6_description"
+[ -f "$PKG/package.xml" ] && [ -d "$PKG/meshes" ] || fail "$BUNDLE_NAME has no description package (package.xml, meshes)"
+for urdf in par6_msg.urdf par6_ssg48.urdf; do       # gui_jaw_view.py, URDF_OF
   [ -f "$PKG/$urdf" ] || fail "the description package has no $urdf"
 done
 PKG_VERSION="$(sed -n 's:.*<version>[[:space:]]*\([^<[:space:]]*\)[[:space:]]*</version>.*:\1:p' "$PKG/package.xml" | head -1)"
@@ -177,13 +179,4 @@ PKG_MIN="$(sed -n 's:.*<description_package min="\([^"]*\)".*:\1:p' "$RUNTIME/ro
 if [ "$(printf '%s\n%s\n' "$PKG_MIN" "$PKG_VERSION" | sort -V | head -1)" != "$PKG_MIN" ]; then
   fail "the description package is $PKG_VERSION; this runtime's robots/PAR6.xml wants at least $PKG_MIN"
 fi
-
-DESCR_DIR="$(dirname "$RCB_RUNTIME_DIR")/PAR6 Description"
-mkdir -p "$CHROOT_PATH$DESCR_DIR/urdf/par6_description"
-rsync -a --delete "$PKG/" "$CHROOT_PATH$DESCR_DIR/urdf/par6_description/"
-# The folder has no .git: say where it came from.
-{
-  echo "urdf/par6_description of $RCB_DESCRIPTION_URL"
-  echo "commit $RCB_DESCRIPTION_REF (version $PKG_VERSION), put here when the image was built."
-} > "$CHROOT_PATH$DESCR_DIR/SOURCE.txt"
-echo "description package: $PKG_VERSION (the runtime wants at least $PKG_MIN) in $DESCR_DIR"
+echo "description package: $PKG_VERSION in the bundle (the runtime wants at least $PKG_MIN)"

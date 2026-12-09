@@ -9,7 +9,8 @@
 #   - no login prompt on the UART the control board uses
 #   - the kernel and the boot firmware held, the apt timers off
 #   - the box names itself after its serial number at the first boot
-# The runtime itself goes in later: phase2-host copies it, phase2-target makes its Python environment.
+# The runtime itself goes in later, from its release bundle: phase2-host copies the bundle in, phase2-target
+# installs it with the runtime's own updater.
 
 set -xe -o pipefail
 
@@ -30,8 +31,9 @@ apt-get update
 apt-get install -y python3.11 python3.11-venv python3.11-dev
 
 # What scripts/install.sh installs with apt (the CAN and I2C tools; a compiler, for the Python packages that
-# have no prebuilt wheel), fdtget / fdtput for the setup script's SD card check, git to fetch the runtime, and
-# avahi so the box answers as <hostname>.local.
+# have no prebuilt wheel, when a developer runs install.sh), fdtget / fdtput for the setup script's SD card check,
+# git (a developer can clone the runtime; the image's runtime comes from a bundle), and avahi so the box answers as
+# <hostname>.local.
 apt-get install -y build-essential iproute2 net-tools can-utils i2c-tools device-tree-compiler git avahi-daemon
 
 # The groups the runtime's devices belong to (setup_system.sh: dialout the UART, i2c the OLED, gpio the header,

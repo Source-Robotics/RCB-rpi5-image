@@ -1,7 +1,10 @@
 #!/bin/bash
 # par6 profile, inside the image, last:
 #
-#   1. the runtime's Python environment (.venv) from the wheelhouse phase2-host copied in — no network, no compiler
+#   1. the runtime, from the release bundle phase2-host copied in, installed by the runtime's own updater
+#      (updater/rcb_update.py first-install) as the robot's user: the release in the updater's store, its Python
+#      environment from the bundle's wheels (no network, no compiler), the runtime folder, the start script, the
+#      PAR6 description package. The box starts as if the updater had installed it.
 #   2. the robot's service (autorun.service), rendered by the runtime's own scripts/setup_system.sh, enabled
 #   3. one D-Bus machine id per box
 #   4. checks of what the build wrote
@@ -12,8 +15,9 @@ set -xe -o pipefail
 
 RT="$RCB_RUNTIME_DIR"
 HOME_DIR="/home/$RCB_USER"
-WHEELS=/var/tmp/rcb-wheelhouse
+TODO=/var/tmp/rcb-bundle
 SYS=/var/tmp/rcb-sysroot
+STORE="$HOME_DIR/.local/share/rcb-runtime"
 
 # Run a command as the robot's user (no login session: this is a build).
 as_robot() {
@@ -22,22 +26,21 @@ as_robot() {
     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$@"
 }
 
-# ---------------------------------------------------------------- 1. the Python environment
-# What the runtime's scripts/install.sh does, with the packages taken from the wheelhouse alone (--no-index).
-# install.sh itself cannot be used: it does not finish on a fresh system (pinokin is not on PyPI, ruckig's
-# source does not build with the current build tool; python-packages/build-wheelhouse.sh has the details).
-[ -f "$RT/requirements.txt" ] && [ -f "$RT/supervisor.py" ]
-chown -R "$RCB_USER:$RCB_USER" "$(dirname "$RT")"
-cd "$RT"
-as_robot python3.11 -m venv .venv
-as_robot .venv/bin/python -m pip install --no-cache-dir --no-index --find-links "$WHEELS" --upgrade pip wheel
-as_robot .venv/bin/python -m pip install --no-cache-dir --no-index --find-links "$WHEELS" -r requirements.txt
-as_robot mkdir -p logs temp_data
-as_robot touch logs/.gitkeep temp_data/.gitkeep
-as_robot .venv/bin/python -c '
-import numpy, scipy, ruckig, toppra, pinocchio, roboticstoolbox, zmq, can, nicegui, psutil, serial
-print("the runtime packages import")'
-as_robot .venv/bin/python --version
+# ---------------------------------------------------------------- 1. the runtime, from the bundle
+# The bundle's SHA-256 was checked on the build host against config.ini; first-install checks it again here. The
+# updater runs with the system Python (3.12), as autorun.sh runs it; it makes the runtime's .venv with python3.11 and
+# tries its imports.
+BUNDLE="$(ls "$TODO"/*.rcb)"
+[ "$(echo "$BUNDLE" | wc -l)" = 1 ]
+install -d -o "$RCB_USER" -g "$RCB_USER" "$(dirname "$RT")"
+as_robot /usr/bin/python3 "$TODO/updater/rcb_update.py" first-install "$BUNDLE" --repo "$RT" \
+  --sha256 "$(cat "$TODO/SHA256")" --why "the image build"
+[ -L "$RT/.venv" ] && [ -f "$RT/RELEASE.json" ] && [ -f "$RT/supervisor.py" ]
+cat "$RT/RELEASE.json"
+as_robot "$RT/.venv/bin/python" --version
+as_robot /usr/bin/python3 "$STORE/bin/rcb_update.py" status --repo "$RT"
+# What the store holds now (the release with its wheels, the Python environment), for the log.
+du -sh "$STORE"/releases/* "$STORE"/venvs/* "$RT" "$(dirname "$RT")/PAR6 Description"
 
 # ---------------------------------------------------------------- 2. the service
 # The runtime's setup script renders autorun.sh (next to the runtime's folder), autorun.service and its two
@@ -49,7 +52,9 @@ mkdir -p "$SYS"
 RCB_SYS_ROOT="$SYS" bash "$RT/scripts/setup_system.sh" --user "$RCB_USER" || true
 AUTORUN="$(dirname "$RT")/autorun.sh"
 UNIT_DIR=/etc/systemd/system
-install -m 0755 -o "$RCB_USER" -g "$RCB_USER" "$SYS$AUTORUN" "$AUTORUN"
+# first-install wrote autorun.sh from the same template: both must be the same file, with the updater's start step.
+cmp "$SYS$AUTORUN" "$AUTORUN"
+grep -q 'rcb_update.py" at-start' "$AUTORUN"
 install -D -m 0644 "$SYS$UNIT_DIR/autorun.service" "$UNIT_DIR/autorun.service"
 install -D -m 0644 "$SYS$UNIT_DIR/autorun.service.d/memlock.conf" "$UNIT_DIR/autorun.service.d/memlock.conf"
 install -D -m 0644 "$SYS$UNIT_DIR/autorun.service.d/rtprio.conf" "$UNIT_DIR/autorun.service.d/rtprio.conf"
@@ -60,8 +65,8 @@ grep -qx "LimitMEMLOCK=infinity" "$UNIT_DIR/autorun.service.d/memlock.conf"
 grep -qx "LimitRTPRIO=99" "$UNIT_DIR/autorun.service.d/rtprio.conf"
 systemctl enable autorun.service
 
-# The build's leftovers.
-rm -rf "$WHEELS" "$SYS" "$HOME_DIR/.cache"
+# The build's leftovers: the bundle (unpacked in the store now) and the updater's copy that installed it.
+rm -rf "$TODO" "$SYS" "$HOME_DIR/.cache"
 
 # ---------------------------------------------------------------- 3. one D-Bus machine id per box
 # The build left a machine id file of its own in /var/lib/dbus (seen on the first card: written at build time,

@@ -3,7 +3,6 @@ on:
   push:
     paths:
       - 'image_builder/**'
-      - 'python-packages/**'
       - 'scripts/**'
       - 'Makefile'
       - 'ros-rt-img'
@@ -14,34 +13,12 @@ on:
   workflow_dispatch:
 
 jobs:
-  # The runtime's Python packages as a folder of ready-made wheels (python-packages/build-wheelhouse.sh). It runs
-  # on GitHub's arm64 machine with the same Ubuntu and the same Python as the image, so nothing is emulated. The
-  # par6 image installs the runtime's Python environment from this folder alone.
-  wheelhouse:
-    runs-on: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Python 3.11 from deadsnakes, as in the image
-        run: |
-          # The PPA's apt source file with its key, from the par6 profile: no key lookup at Launchpad (it answered
-          # add-apt-repository with HTTP 500 once, 2026-12-09).
-          sudo install -m 0644 image_builder/data/par6/rootfs/etc/apt/sources.list.d/deadsnakes-ubuntu-ppa-noble.sources             /etc/apt/sources.list.d/deadsnakes-ubuntu-ppa-noble.sources
-          sudo apt-get update
-          sudo apt-get install -y python3.11 python3.11-venv python3.11-dev build-essential
-
-      - name: Build the wheelhouse
-        run: python-packages/build-wheelhouse.sh out/wheelhouse
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rcb-wheelhouse-cp311-aarch64
-          path: out/wheelhouse
-          compression-level: 0
-
+  # The par6 image takes the runtime, its Python packages (as wheels) and the PAR6 description package from ONE
+  # release bundle of RCB-Runtime (image_builder/data/par6/config.ini RCB_BUNDLE_URL), downloaded by its phase2-host.
+  # Until 2026-12-09 a first job built the wheels here (python-packages/); RCB-Runtime's release workflow builds them
+  # into the bundle now.
   build:
     name: build-${{ matrix.target }}
-    needs: wheelhouse
     strategy:
       fail-fast: false
       matrix:
@@ -56,13 +33,6 @@ jobs:
 
       - name: Setup build dependencies
         run: .github/workflows/setup-dependencies.sh
-
-      - name: The runtime's Python packages, from the job above
-        if: matrix.target == 'par6'
-        uses: actions/download-artifact@v4
-        with:
-          name: rcb-wheelhouse-cp311-aarch64
-          path: cache/wheelhouse
 
       - name: Build image
         run: .github/workflows/build.sh ${{ matrix.target }}
