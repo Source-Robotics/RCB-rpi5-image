@@ -9,8 +9,10 @@ users:
     gecos: Robot
     shell: /bin/bash
     groups: [adm, sudo, dialout, i2c, gpio, video]
-    lock_passwd: false
 
+# The password is set here, after the user is made, the way the stock image sets the one of its user `ubuntu`.
+# Do not add `lock_passwd: false` to the user above: without a password in that same entry cloud-init warns
+# "Not unlocking password" and reports the first boot as degraded (seen on the first card, 2026-12-09).
 chpasswd:
   expire: false
   users:
