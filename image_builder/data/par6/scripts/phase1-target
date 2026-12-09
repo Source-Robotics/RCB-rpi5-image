@@ -22,13 +22,10 @@ export DEBIAN_FRONTEND=noninteractive
 #   PYTHON=/usr/bin/python3.11 ./scripts/install.sh
 apt-get update
 apt-get install -y software-properties-common
-# add-apt-repository asks Launchpad for the PPA's key, and Launchpad sometimes answers with an error
-# ("GPGKeyTemporarilyNotFoundError", seen 2026-12-09): try a few times before giving up.
-for try in 1 2 3 4 5; do
-  add-apt-repository -y ppa:deadsnakes/ppa && break
-  [ "$try" -lt 5 ] || { echo "Launchpad did not give the deadsnakes PPA after 5 tries" >&2; exit 1; }
-  sleep 30
-done
+# The PPA's apt source file, with its key, is in the profile (rootfs/etc/apt/sources.list.d/, copied in before this
+# script runs; the file add-apt-repository made on the first card, 2026-12-09). add-apt-repository is not used: it asks
+# Launchpad for the key, and Launchpad answered with an error once ("GPGKeyTemporarilyNotFoundError", 2026-12-09).
+[ -f /etc/apt/sources.list.d/deadsnakes-ubuntu-ppa-noble.sources ]
 apt-get update
 apt-get install -y python3.11 python3.11-venv python3.11-dev
 
