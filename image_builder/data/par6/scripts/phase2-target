@@ -106,6 +106,18 @@ echo "setup_system.sh --check ended with $? (1 is expected: kernel, board and su
 # What sudo itself says the user may run, asked as root (which works in a build).
 sudo -l -U "$RCB_USER"
 echo "sudo -l -U $RCB_USER ended with $?"
+# The PAR6 description package (phase2-host checked its files and its version): what the runtime's own code makes
+# of it, the version check of the dashboard's versions card and the jaw view of its Gripper tab.
+( cd "$RT" && timeout 300 setpriv --reuid "$RCB_USER" --regid "$RCB_USER" --init-groups \
+    env HOME="$HOME_DIR" USER="$RCB_USER" LOGNAME="$RCB_USER" .venv/bin/python -c '
+from utility.versions import at_least, description_package_version, robot_hardware
+from gui_jaw_view import cad_for
+v, m = description_package_version(), robot_hardware().get("description_package_min")
+print(f"description package: version {v}, the robot XML wants at least {m}, ok {at_least(v, m)}")
+for f in ("MSG_collision.json", "SSG48_collision.json"):
+    cad = cad_for(f)
+    print(f, "-> jaws", [j["mesh"] for j in cad["jaws"]], "stroke mm", round(1e3 * cad["stroke_m"], 2))' )
+echo "the runtime's reading of the description package ended with $?"
 set -e
 
 df -h /

@@ -9,6 +9,7 @@
 #   5. user-data     the first boot's settings (cloud-init)
 #   6. the runtime   its files into the user's home folder, and its Python packages (the wheelhouse) into a
 #                    temporary folder for phase2-target, which makes the Python environment and the service
+#   7. the PAR6 description package (URDFs and meshes) next to the runtime, where the runtime looks for it
 #
 # It runs after phase1-target so that nothing installed there can put the stock device trees back.
 
@@ -146,3 +147,43 @@ mkdir -p "$CHROOT_PATH$RCB_RUNTIME_DIR" "$CHROOT_PATH/var/tmp/rcb-wheelhouse"
 rsync -a --delete "$RUNTIME/" "$CHROOT_PATH$RCB_RUNTIME_DIR/"
 rsync -a --delete "$WHEELS/" "$CHROOT_PATH/var/tmp/rcb-wheelhouse/"
 echo "runtime: $RCB_RUNTIME_DIR at $(git -C "$RUNTIME" rev-parse --short HEAD)"
+
+# ---------------------------------------------------------------- 7. the PAR6 description package
+# The URDFs and meshes of the arm and its grippers. They are not in the runtime's repository: the runtime looks
+# for them next to its own folder (project_paths.py, PAR6_DESCRIPTION_DIR). The dashboard's Gripper tab shows the
+# jaws from these meshes, and its versions card compares the package's version with the minimum in the robot's
+# XML file. Without the package the dashboard still runs and logs/gui.log says "jaw view unavailable" (seen on a
+# card of the image without it, 2026-12-09).
+DESCR="$CACHE_DIR/robot_descriptions"
+if [ ! -d "$DESCR/.git" ]; then
+  git init --quiet "$DESCR"
+  git -C "$DESCR" remote add origin "$RCB_DESCRIPTION_URL"
+  git -C "$DESCR" sparse-checkout set urdf/par6_description
+fi
+git -C "$DESCR" fetch --quiet --depth 1 origin "$RCB_DESCRIPTION_REF"
+git -C "$DESCR" checkout --quiet --detach FETCH_HEAD
+[ "$(git -C "$DESCR" rev-parse HEAD)" = "$RCB_DESCRIPTION_REF" ] || fail "the description package is not at $RCB_DESCRIPTION_REF"
+
+PKG="$DESCR/urdf/par6_description"
+[ -f "$PKG/package.xml" ] && [ -d "$PKG/meshes" ] || fail "no urdf/par6_description (package.xml, meshes) at that commit"
+# The two URDFs the dashboard's jaw view reads (gui_jaw_view.py, URDF_OF).
+for urdf in par6_msg.urdf par6_ssg48.urdf; do
+  [ -f "$PKG/$urdf" ] || fail "the description package has no $urdf"
+done
+PKG_VERSION="$(sed -n 's:.*<version>[[:space:]]*\([^<[:space:]]*\)[[:space:]]*</version>.*:\1:p' "$PKG/package.xml" | head -1)"
+PKG_MIN="$(sed -n 's:.*<description_package min="\([^"]*\)".*:\1:p' "$RUNTIME/robots/PAR6.xml" | head -1)"
+[ -n "$PKG_VERSION" ] || fail "no version in the description package's package.xml"
+[ -n "$PKG_MIN" ] || fail "the runtime's robots/PAR6.xml names no minimum description package"
+if [ "$(printf '%s\n%s\n' "$PKG_MIN" "$PKG_VERSION" | sort -V | head -1)" != "$PKG_MIN" ]; then
+  fail "the description package is $PKG_VERSION; this runtime's robots/PAR6.xml wants at least $PKG_MIN"
+fi
+
+DESCR_DIR="$(dirname "$RCB_RUNTIME_DIR")/PAR6 Description"
+mkdir -p "$CHROOT_PATH$DESCR_DIR/urdf/par6_description"
+rsync -a --delete "$PKG/" "$CHROOT_PATH$DESCR_DIR/urdf/par6_description/"
+# The folder has no .git: say where it came from.
+{
+  echo "urdf/par6_description of $RCB_DESCRIPTION_URL"
+  echo "commit $RCB_DESCRIPTION_REF (version $PKG_VERSION), put here when the image was built."
+} > "$CHROOT_PATH$DESCR_DIR/SOURCE.txt"
+echo "description package: $PKG_VERSION (the runtime wants at least $PKG_MIN) in $DESCR_DIR"
