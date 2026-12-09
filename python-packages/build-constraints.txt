@@ -1,0 +1,6 @@
+# Versions of BUILD tools, for the packages that are compiled from source (pip's --build-constraint).
+#
+# ruckig 0.17.3 asks for "scikit-build-core" with no version and sets cmake.targets, which scikit-build-core 0.10
+# and later refuse: "Use build.targets instead of cmake.targets for scikit-build-core >= 0.10" (seen 2026-12-09).
+# Take this line out when the runtime pins a ruckig whose source builds with the current tool.
+scikit-build-core<0.10

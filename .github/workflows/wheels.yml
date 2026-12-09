@@ -1,0 +1,29 @@
+name: Build wheels
+
+# The folder of ready-made Python packages the image installs the runtime from (python-packages/build-wheelhouse.sh).
+# It runs on GitHub's arm64 machine with the same Ubuntu and the same Python as the image, so nothing is emulated.
+on:
+  push:
+    paths:
+      - 'python-packages/**'
+      - 'image_builder/data/par6/config.ini'
+      - '.github/workflows/wheels.yml'
+  workflow_dispatch:
+
+jobs:
+  wheelhouse:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python 3.11 from deadsnakes, as in the image
+        run: |
+          sudo add-apt-repository -y ppa:deadsnakes/ppa
+          sudo apt-get update
+          sudo apt-get install -y python3.11 python3.11-venv python3.11-dev build-essential
+      - name: Build the wheelhouse
+        run: python-packages/build-wheelhouse.sh out/wheelhouse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rcb-wheelhouse-cp311-aarch64
+          path: out/wheelhouse
+          compression-level: 0
