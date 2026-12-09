@@ -93,13 +93,19 @@ systemctl is-enabled autorun.service
 # The held packages.
 apt-mark showhold
 
-# The runtime's own check, for the log only. It reads the kernel of the BUILD machine, so "a real-time kernel"
-# shows as MISSING here, and a module that looks at the Pi's hardware when imported may fail under emulation.
-# The real answer is the same command on a booted card.
+# The runtime's own check, for the log only. Three items show as MISSING in a build and are not faults of the image:
+#   - "a real-time kernel": the check reads the kernel of the BUILD machine;
+#   - "cannot import: board": that module looks for the Pi's hardware when it is imported;
+#   - "these ask robot for a password": sudo run by a user other than root does not work in the emulated build.
+# On a Pi 5 booted from the first par6 image (2026-12-09) board imported as RASPBERRY_PI_5 and the sudo rule
+# answered without a password. The real answer is the same command on a booted card.
 set +e
 ( cd "$RT" && timeout 600 setpriv --reuid "$RCB_USER" --regid "$RCB_USER" --init-groups \
     env HOME="$HOME_DIR" USER="$RCB_USER" LOGNAME="$RCB_USER" bash scripts/setup_system.sh --check )
-echo "setup_system.sh --check ended with $? (1 is expected: the kernel item)"
+echo "setup_system.sh --check ended with $? (1 is expected: kernel, board and sudo, see the comment in this script)"
+# What sudo itself says the user may run, asked as root (which works in a build).
+sudo -l -U "$RCB_USER"
+echo "sudo -l -U $RCB_USER ended with $?"
 set -e
 
 df -h /
