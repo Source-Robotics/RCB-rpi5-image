@@ -52,9 +52,11 @@ mkdir -p "$SYS"
 RCB_SYS_ROOT="$SYS" bash "$RT/scripts/setup_system.sh" --user "$RCB_USER" || true
 AUTORUN="$(dirname "$RT")/autorun.sh"
 UNIT_DIR=/etc/systemd/system
-# first-install wrote autorun.sh from the same template: both must be the same file, with the updater's start step.
+# first-install wrote autorun.sh from the same template: both must be the same file, with the updater's start step
+# (the script calls it through a variable, "$UPDATER" at-start; the updater looks for its mark rcb_update.py).
 cmp "$SYS$AUTORUN" "$AUTORUN"
-grep -q 'rcb_update.py" at-start' "$AUTORUN"
+grep -qF '"$UPDATER" at-start' "$AUTORUN"
+grep -qF 'rcb_update.py' "$AUTORUN"
 install -D -m 0644 "$SYS$UNIT_DIR/autorun.service" "$UNIT_DIR/autorun.service"
 install -D -m 0644 "$SYS$UNIT_DIR/autorun.service.d/memlock.conf" "$UNIT_DIR/autorun.service.d/memlock.conf"
 install -D -m 0644 "$SYS$UNIT_DIR/autorun.service.d/rtprio.conf" "$UNIT_DIR/autorun.service.d/rtprio.conf"
