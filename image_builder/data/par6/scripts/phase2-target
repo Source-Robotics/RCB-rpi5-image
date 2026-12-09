@@ -1,8 +1,76 @@
 #!/bin/bash
-# par6 profile, inside the image, last: checks of what the build wrote. A failure here stops the build.
+# par6 profile, inside the image, last:
+#
+#   1. the runtime's Python environment (.venv) from the wheelhouse phase2-host copied in — no network, no compiler
+#   2. the robot's service (autorun.service), rendered by the runtime's own scripts/setup_system.sh, enabled
+#   3. one D-Bus machine id per box
+#   4. checks of what the build wrote
+#
+# A failure here stops the build.
 
 set -xe -o pipefail
 
+RT="$RCB_RUNTIME_DIR"
+HOME_DIR="/home/$RCB_USER"
+WHEELS=/var/tmp/rcb-wheelhouse
+SYS=/var/tmp/rcb-sysroot
+
+# Run a command as the robot's user (no login session: this is a build).
+as_robot() {
+  setpriv --reuid "$RCB_USER" --regid "$RCB_USER" --init-groups \
+    env HOME="$HOME_DIR" USER="$RCB_USER" LOGNAME="$RCB_USER" \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$@"
+}
+
+# ---------------------------------------------------------------- 1. the Python environment
+# What the runtime's scripts/install.sh does, with the packages taken from the wheelhouse alone (--no-index).
+# install.sh itself cannot be used: it does not finish on a fresh system (pinokin is not on PyPI, ruckig's
+# source does not build with the current build tool; python-packages/build-wheelhouse.sh has the details).
+[ -f "$RT/requirements.txt" ] && [ -f "$RT/supervisor.py" ]
+chown -R "$RCB_USER:$RCB_USER" "$(dirname "$RT")"
+cd "$RT"
+as_robot python3.11 -m venv .venv
+as_robot .venv/bin/python -m pip install --no-cache-dir --no-index --find-links "$WHEELS" --upgrade pip wheel
+as_robot .venv/bin/python -m pip install --no-cache-dir --no-index --find-links "$WHEELS" -r requirements.txt
+as_robot mkdir -p logs temp_data
+as_robot touch logs/.gitkeep temp_data/.gitkeep
+as_robot .venv/bin/python -c '
+import numpy, scipy, ruckig, toppra, pinocchio, roboticstoolbox, zmq, can, nicegui, psutil, serial
+print("the runtime packages import")'
+as_robot .venv/bin/python --version
+
+# ---------------------------------------------------------------- 2. the service
+# The runtime's setup script renders autorun.sh (next to the runtime's folder), autorun.service and its two
+# drop-ins. In its test mode (RCB_SYS_ROOT) it writes them under a folder and runs no system command; run from
+# inside the image it fills in the real paths. Its other items are already in the image (phase2-host) and show
+# as MISSING here only because that folder is empty.
+rm -rf "$SYS"
+mkdir -p "$SYS"
+RCB_SYS_ROOT="$SYS" bash "$RT/scripts/setup_system.sh" --user "$RCB_USER" || true
+AUTORUN="$(dirname "$RT")/autorun.sh"
+UNIT_DIR=/etc/systemd/system
+install -m 0755 -o "$RCB_USER" -g "$RCB_USER" "$SYS$AUTORUN" "$AUTORUN"
+install -D -m 0644 "$SYS$UNIT_DIR/autorun.service" "$UNIT_DIR/autorun.service"
+install -D -m 0644 "$SYS$UNIT_DIR/autorun.service.d/memlock.conf" "$UNIT_DIR/autorun.service.d/memlock.conf"
+install -D -m 0644 "$SYS$UNIT_DIR/autorun.service.d/rtprio.conf" "$UNIT_DIR/autorun.service.d/rtprio.conf"
+grep -qx "BOX=\"$RT\"" "$AUTORUN"
+grep -qx "ExecStart=/bin/bash $AUTORUN" "$UNIT_DIR/autorun.service"
+grep -qx "User=$RCB_USER" "$UNIT_DIR/autorun.service"
+grep -qx "LimitMEMLOCK=infinity" "$UNIT_DIR/autorun.service.d/memlock.conf"
+grep -qx "LimitRTPRIO=99" "$UNIT_DIR/autorun.service.d/rtprio.conf"
+systemctl enable autorun.service
+
+# The build's leftovers.
+rm -rf "$WHEELS" "$SYS" "$HOME_DIR/.cache"
+
+# ---------------------------------------------------------------- 3. one D-Bus machine id per box
+# The build left a machine id file of its own in /var/lib/dbus (seen on the first card: written at build time,
+# so every box had the same one). The link makes D-Bus use /etc/machine-id, which each box makes at its first boot.
+rm -f /var/lib/dbus/machine-id
+ln -s /etc/machine-id /var/lib/dbus/machine-id
+echo "machine-id in the image: '$(cat /etc/machine-id 2>/dev/null || true)'"
+
+# ---------------------------------------------------------------- 4. checks
 # The first boot's settings are valid for this image's cloud-init.
 cloud-init schema --config-file /boot/firmware/user-data
 
@@ -13,9 +81,25 @@ visudo -c
 python3.11 --version
 python3 --version
 
-# The hostname unit is enabled, the UART login prompt is masked.
+# The user: its groups, and a password that is set and not locked.
+id "$RCB_USER"
+[ "$(passwd -S "$RCB_USER" | cut -d' ' -f2)" = "P" ]
+
+# The units: the hostname and the robot enabled, the UART login prompt masked.
 systemctl is-enabled rcb-hostname.service
+systemctl is-enabled autorun.service
 [ "$(systemctl is-enabled serial-getty@ttyAMA0.service 2>/dev/null || true)" = "masked" ]
 
 # The held packages.
 apt-mark showhold
+
+# The runtime's own check, for the log only. It reads the kernel of the BUILD machine, so "a real-time kernel"
+# shows as MISSING here, and a module that looks at the Pi's hardware when imported may fail under emulation.
+# The real answer is the same command on a booted card.
+set +e
+( cd "$RT" && timeout 600 setpriv --reuid "$RCB_USER" --regid "$RCB_USER" --init-groups \
+    env HOME="$HOME_DIR" USER="$RCB_USER" LOGNAME="$RCB_USER" bash scripts/setup_system.sh --check )
+echo "setup_system.sh --check ended with $? (1 is expected: the kernel item)"
+set -e
+
+df -h /

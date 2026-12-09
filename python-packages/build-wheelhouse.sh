@@ -4,7 +4,7 @@
 # a robot never downloads or compiles a package.
 #
 # Run it on arm64 Ubuntu 24.04 with python3.11, python3.11-venv, python3.11-dev and build-essential installed
-# (GitHub's ubuntu-24.04-arm runner does it: .github/workflows/wheels.yml):
+# (GitHub's ubuntu-24.04-arm runner does it: the first job of .github/workflows/build.yml):
 #
 #   python-packages/build-wheelhouse.sh [OUT_DIR]        # default: out/wheelhouse
 #

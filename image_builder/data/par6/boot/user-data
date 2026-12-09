@@ -1,24 +1,11 @@
 #cloud-config
 # RCB robot box: what the FIRST boot sets up. cloud-init reads this file once.
 #
-# The robot's user and its default password. The password is public (it is in the documentation), so change
-# it: log in and run `passwd`.
-
-users:
-  - name: {{USER}}
-    gecos: Robot
-    shell: /bin/bash
-    groups: [adm, sudo, dialout, i2c, gpio, video]
-
-# The password is set here, after the user is made, the way the stock image sets the one of its user `ubuntu`.
-# Do not add `lock_passwd: false` to the user above: without a password in that same entry cloud-init warns
-# "Not unlocking password" and reports the first boot as degraded (seen on the first card, 2026-12-09).
-chpasswd:
-  expire: false
-  users:
-    - name: {{USER}}
-      password: boxsetup
-      type: text
+# No user is made here. The robot's user and its default password are already in the image (par6
+# scripts/phase1-target), because the runtime lives in that user's home folder. The empty list also keeps
+# cloud-init from making the base image's own default user (`ubuntu`).
+# The password is public (it is in the documentation), so change it: log in and run `passwd`.
+users: []
 
 # Password logins over SSH are ON, so a box with no screen and keyboard can be reached. The stock image has them
 # off (`ssh_pwauth: false`, read on the first card, 2026-12-09). New SSH host keys are made at the first boot.

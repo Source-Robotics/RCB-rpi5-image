@@ -6,7 +6,9 @@
 #   2. cmdline.txt   no serial console on the UART the control board uses
 #   3. device trees  the SD card at DDR50 without periodic re-tuning   } applied by the runtime's own
 #   4. /etc          the runtime's sudo rule, the journal / syslog limits } scripts/setup_system.sh
-#   5. user-data     the first boot's user (cloud-init)
+#   5. user-data     the first boot's settings (cloud-init)
+#   6. the runtime   its files into the user's home folder, and its Python packages (the wheelhouse) into a
+#                    temporary folder for phase2-target, which makes the Python environment and the service
 #
 # It runs after phase1-target so that nothing installed there can put the stock device trees back.
 
@@ -18,7 +20,8 @@ fail() { echo "par6 phase2-host: $*" >&2; exit 1; }
 
 [ -d "$BOOT" ] || fail "no boot partition at $BOOT"
 
-# The runtime at the fixed commit. It stays on the host: only its setup script and reference files are used.
+# The runtime at the fixed commit: its setup script and reference files are used here, and step 6 copies it
+# into the image.
 RUNTIME="$CACHE_DIR/RCB-Runtime"
 [ -d "$RUNTIME/.git" ] || git clone --quiet "$RCB_RUNTIME_URL" "$RUNTIME"
 git -C "$RUNTIME" fetch --quiet origin
@@ -55,8 +58,8 @@ echo "cmdline.txt: $(cat "$BOOT/cmdline.txt")"
 # ---------------------------------------------------------------- 3 + 4. the runtime's setup script
 # scripts/setup_system.sh has a test mode (RCB_SYS_ROOT) that reads and writes every file under a folder and
 # runs no system command. It is run here on a copy of the files it changes, and the results are checked and
-# copied into the image. It also renders the robot service into the copy; that is left behind, because the
-# runtime is not in the image yet.
+# copied into the image. It also renders the robot service into the copy; that is left behind, because here the
+# script sees the build host's path of the runtime. phase2-target runs it again inside the image for the service.
 SCRATCH="$(mktemp -d)"
 trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p "$SCRATCH/boot/firmware" "$SCRATCH/etc/logrotate.d"
@@ -114,5 +117,32 @@ echo "logs: journal 200 MB, logrotate hourly"
 # cloud-init reads it from the boot partition at the first boot. phase2-target checks it.
 [ -f "$BOOT/user-data" ] || fail "the image has no cloud-init user-data on its boot partition"
 [ -f "$BOOT/user-data.stock" ] || cp "$BOOT/user-data" "$BOOT/user-data.stock"
-sed "s/{{USER}}/$RCB_USER/g" "$PROFILE_DIR/boot/user-data" > "$BOOT/user-data"
-echo "user-data: the first boot creates the user $RCB_USER"
+cp "$PROFILE_DIR/boot/user-data" "$BOOT/user-data"
+echo "user-data: the first boot makes no user ($RCB_USER is already in the image) and turns SSH password login on"
+
+# ---------------------------------------------------------------- 6. the runtime and its Python packages
+# The runtime goes where today's robots have it. Its files are the git checkout at the fixed commit (HEAD is
+# detached), .git included. phase2-target hands them to the user and builds .venv from the wheelhouse.
+case "$RCB_RUNTIME_DIR" in
+  "/home/$RCB_USER/"*) ;;
+  *) fail "RCB_RUNTIME_DIR ($RCB_RUNTIME_DIR) is not inside /home/$RCB_USER" ;;
+esac
+[ -d "$CHROOT_PATH/home/$RCB_USER" ] || fail "no /home/$RCB_USER in the image (phase1-target makes the user)"
+
+# The wheelhouse: every Python package of the runtime as a ready-made file, so nothing is downloaded or
+# compiled here or on the robot (python-packages/build-wheelhouse.sh). It must be the one built for THIS
+# requirements.txt.
+WHEELS="$CACHE_DIR/wheelhouse"
+if [ ! -f "$WHEELS/MANIFEST.txt" ] || [ ! -f "$WHEELS/SHA256SUMS" ]; then
+  fail "no wheelhouse in $WHEELS. Build it on an arm64 machine with python-packages/build-wheelhouse.sh, or unpack the CI's artifact rcb-wheelhouse-cp311-aarch64 there."
+fi
+( cd "$WHEELS" && sha256sum --check --quiet SHA256SUMS ) || fail "the wheelhouse does not match its own checksum list"
+REQ_SHA="$(sha256sum "$RUNTIME/requirements.txt" | cut -d' ' -f1)"
+grep -q "sha256 $REQ_SHA" "$WHEELS/MANIFEST.txt" \
+  || fail "the wheelhouse was built for another requirements.txt (this runtime's is $REQ_SHA)"
+echo "wheelhouse: $(find "$WHEELS" -maxdepth 1 -name '*.whl' | wc -l) wheels, made for this requirements.txt"
+
+mkdir -p "$CHROOT_PATH$RCB_RUNTIME_DIR" "$CHROOT_PATH/var/tmp/rcb-wheelhouse"
+rsync -a --delete "$RUNTIME/" "$CHROOT_PATH$RCB_RUNTIME_DIR/"
+rsync -a --delete "$WHEELS/" "$CHROOT_PATH/var/tmp/rcb-wheelhouse/"
+echo "runtime: $RCB_RUNTIME_DIR at $(git -C "$RUNTIME" rev-parse --short HEAD)"

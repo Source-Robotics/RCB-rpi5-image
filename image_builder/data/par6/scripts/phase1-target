@@ -5,11 +5,11 @@
 # scripts/setup_system.sh):
 #   - Python 3.11 next to the system's 3.12
 #   - the apt packages scripts/install.sh installs, plus fdtget / fdtput, git and avahi
-#   - the groups dialout, i2c, gpio and video
+#   - the groups dialout, i2c, gpio and video, and the robot's user in them, with the default password
 #   - no login prompt on the UART the control board uses
 #   - the kernel and the boot firmware held, the apt timers off
 #   - the box names itself after its serial number at the first boot
-# The runtime itself is not installed here yet.
+# The runtime itself goes in later: phase2-host copies it, phase2-target makes its Python environment.
 
 set -xe -o pipefail
 
@@ -22,7 +22,13 @@ export DEBIAN_FRONTEND=noninteractive
 #   PYTHON=/usr/bin/python3.11 ./scripts/install.sh
 apt-get update
 apt-get install -y software-properties-common
-add-apt-repository -y ppa:deadsnakes/ppa
+# add-apt-repository asks Launchpad for the PPA's key, and Launchpad sometimes answers with an error
+# ("GPGKeyTemporarilyNotFoundError", seen 2026-12-09): try a few times before giving up.
+for try in 1 2 3 4 5; do
+  add-apt-repository -y ppa:deadsnakes/ppa && break
+  [ "$try" -lt 5 ] || { echo "Launchpad did not give the deadsnakes PPA after 5 tries" >&2; exit 1; }
+  sleep 30
+done
 apt-get update
 apt-get install -y python3.11 python3.11-venv python3.11-dev
 
@@ -32,10 +38,17 @@ apt-get install -y python3.11 python3.11-venv python3.11-dev
 apt-get install -y build-essential iproute2 net-tools can-utils i2c-tools device-tree-compiler git avahi-daemon
 
 # The groups the runtime's devices belong to (setup_system.sh: dialout the UART, i2c the OLED, gpio the header,
-# video the gripper's camera). The user joins them when cloud-init creates it (boot/user-data).
+# video the gripper's camera).
 for g in dialout i2c gpio video; do
   getent group "$g" > /dev/null || groupadd --system "$g"
 done
+
+# The robot's user. It is made here and not at the first boot, because the runtime is installed into its home
+# folder while the image is built; boot/user-data tells cloud-init to make no user. The first user of a stock
+# image gets the id 1000 too. The password is the public default (config.ini); the user changes it with `passwd`.
+useradd --create-home --shell /bin/bash --comment Robot --uid 1000 \
+  --groups adm,sudo,dialout,i2c,gpio,video "$RCB_USER"
+usermod --password "$(openssl passwd -6 "$RCB_PASSWORD")" "$RCB_USER"
 
 # No login prompt on the UART the control board uses (README "Free the UART from the console"). The serial
 # console is taken out of cmdline.txt by phase2-host.
