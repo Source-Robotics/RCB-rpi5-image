@@ -13,8 +13,14 @@ on:
   workflow_dispatch:
 
 jobs:
-  # The real-time Ubuntu 24.04 image alone (profile noble-rt, no ROS layer).
-  build-noble-rt:
+  build:
+    name: build-${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # noble-rt: the real-time Ubuntu 24.04 image alone (no ROS layer).
+        # par6:     noble-rt plus the RCB robot box layer (image_builder/data/par6).
+        target: [noble-rt, par6]
     # A fixed runner version: the build needs /usr/bin/qemu-aarch64-static from
     # this release's qemu-user-static package.
     runs-on: ubuntu-24.04
@@ -25,10 +31,10 @@ jobs:
         run: .github/workflows/setup-dependencies.sh
 
       - name: Build image
-        run: .github/workflows/build.sh noble-rt
+        run: .github/workflows/build.sh ${{ matrix.target }}
 
       - uses: actions/upload-artifact@v4
         with:
-          name: rpi-image-noble-rt
+          name: rpi-image-${{ matrix.target }}
           path: out/*.img.zst
           compression-level: 0

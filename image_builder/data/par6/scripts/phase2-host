@@ -1,0 +1,118 @@
+#!/bin/bash
+# par6 profile, on the build host, after every profile's packages are in the image: the boot partition and the
+# files the runtime's own setup script writes.
+#
+#   1. config.txt    the reference robot's boot settings (RCB-Runtime system_setup/boot_config.txt)
+#   2. cmdline.txt   no serial console on the UART the control board uses
+#   3. device trees  the SD card at DDR50 without periodic re-tuning   } applied by the runtime's own
+#   4. /etc          the runtime's sudo rule, the journal / syslog limits } scripts/setup_system.sh
+#   5. user-data     the first boot's user (cloud-init)
+#
+# It runs after phase1-target so that nothing installed there can put the stock device trees back.
+
+set -e -o pipefail
+
+BOOT="$CHROOT_PATH/boot/firmware"
+PROFILE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+fail() { echo "par6 phase2-host: $*" >&2; exit 1; }
+
+[ -d "$BOOT" ] || fail "no boot partition at $BOOT"
+
+# The runtime at the fixed commit. It stays on the host: only its setup script and reference files are used.
+RUNTIME="$CACHE_DIR/RCB-Runtime"
+[ -d "$RUNTIME/.git" ] || git clone --quiet "$RCB_RUNTIME_URL" "$RUNTIME"
+git -C "$RUNTIME" fetch --quiet origin
+git -C "$RUNTIME" checkout --quiet --detach "$RCB_RUNTIME_REF"
+echo "RCB-Runtime at $(git -C "$RUNTIME" rev-parse HEAD)"
+
+# ---------------------------------------------------------------- 1. config.txt
+# The whole file is the reference robot's: can0 (mcp2515-can0 on spi0-1cs), I2C for the OLED and the UART to the
+# control board exist only with these lines. The image's own file is kept next to it.
+REF_CONFIG="$RUNTIME/system_setup/boot_config.txt"
+[ -f "$REF_CONFIG" ] || fail "the runtime has no system_setup/boot_config.txt"
+[ -f "$BOOT/config.txt.stock" ] || cp "$BOOT/config.txt" "$BOOT/config.txt.stock"
+{
+  echo "# RCB robot box: the boot settings of the reference robot"
+  echo "# (RCB-Runtime system_setup/boot_config.txt, commit $RCB_RUNTIME_REF)."
+  echo "# The image's original file is config.txt.stock."
+  tr -d '\r' < "$REF_CONFIG" | grep -v -E '^[[:space:]]*(#|$)'
+} > "$BOOT/config.txt"
+for want in "dtoverlay=mcp2515-can0" "dtoverlay=spi0-1cs" "enable_uart=1" "dtparam=i2c_arm=on"; do
+  grep -Eq "^[[:space:]]*${want}" "$BOOT/config.txt" || fail "config.txt lacks $want"
+done
+echo "config.txt: the reference robot's settings"
+
+# ---------------------------------------------------------------- 2. cmdline.txt
+# Only the serial console goes; the rest of the line stays the image's own.
+[ -f "$BOOT/cmdline.txt.stock" ] || cp "$BOOT/cmdline.txt" "$BOOT/cmdline.txt.stock"
+sed -i -E 's/(^|[[:space:]])console=(serial0|ttyAMA0)[^[:space:]]*//g; s/[[:space:]]+/ /g; s/^ //; s/ $//' "$BOOT/cmdline.txt"
+if grep -Eq 'console=(serial0|ttyAMA0)' "$BOOT/cmdline.txt"; then
+  fail "cmdline.txt still has a serial console"
+fi
+[ "$(wc -l < "$BOOT/cmdline.txt")" -le 1 ] || fail "cmdline.txt is not one line"
+echo "cmdline.txt: $(cat "$BOOT/cmdline.txt")"
+
+# ---------------------------------------------------------------- 3 + 4. the runtime's setup script
+# scripts/setup_system.sh has a test mode (RCB_SYS_ROOT) that reads and writes every file under a folder and
+# runs no system command. It is run here on a copy of the files it changes, and the results are checked and
+# copied into the image. It also renders the robot service into the copy; that is left behind, because the
+# runtime is not in the image yet.
+SCRATCH="$(mktemp -d)"
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "$SCRATCH/boot/firmware" "$SCRATCH/etc/logrotate.d"
+cp "$BOOT/config.txt" "$BOOT/cmdline.txt" "$SCRATCH/boot/firmware/"
+ls "$BOOT"/bcm2712*-rpi-5-b.dtb > /dev/null 2>&1 || fail "no Raspberry Pi 5 device tree in $BOOT"
+cp "$BOOT"/bcm2712*-rpi-5-b.dtb "$SCRATCH/boot/firmware/"
+if [ -f "$CHROOT_PATH/etc/logrotate.d/rsyslog" ]; then
+  cp -p "$CHROOT_PATH/etc/logrotate.d/rsyslog" "$SCRATCH/etc/logrotate.d/"
+fi
+
+echo "--- RCB-Runtime scripts/setup_system.sh on a copy of the image's files."
+echo "    It reports the kernel as MISSING: it looks at /sys of a running system, and this is a build."
+RCB_SYS_ROOT="$SCRATCH" bash "$RUNTIME/scripts/setup_system.sh" --user "$RCB_USER" || true
+echo "---"
+
+# The device trees: checked here again, then copied back with the originals the script kept.
+SD_NODE=/axi/mmc@fff000
+for dtb in "$SCRATCH"/boot/firmware/bcm2712*-rpi-5-b.dtb; do
+  name="$(basename "$dtb")"
+  props="$(fdtget -p "$dtb" "$SD_NODE")" || fail "$name: cannot read $SD_NODE"
+  if grep -Eq '^sd-uhs-(sdr104|sdr50)$' <<< "$props"; then
+    fail "$name: the SD card can still run at SDR104 / SDR50"
+  fi
+  mask="$(fdtget -t x "$dtb" "$SD_NODE" sdhci-caps-mask)" || fail "$name: no sdhci-caps-mask"
+  read -r mask_hi _ <<< "$mask"
+  [ $(( 0x${mask_hi:-0} & 0x0f00 )) -eq $(( 0x0f00 )) ] || fail "$name: the SD card's periodic re-tuning is still on"
+  cp "$dtb" "$BOOT/$name"
+  if [ -f "$dtb.before_sd_ddr50" ]; then
+    cp "$dtb.before_sd_ddr50" "$BOOT/$name.before_sd_ddr50"
+  fi
+  echo "$name: SD card at DDR50, periodic re-tuning off"
+done
+
+# The sudo rule: the commands the runtime runs with sudo, and nothing else.
+SUDOERS="$SCRATCH/etc/sudoers.d/10-rcb-runtime"
+[ -f "$SUDOERS" ] || fail "the setup script wrote no sudo rule"
+visudo -c -f "$SUDOERS" > /dev/null || fail "the sudo rule does not parse"
+install -D -m 0440 -o root -g root "$SUDOERS" "$CHROOT_PATH/etc/sudoers.d/10-rcb-runtime"
+echo "sudo rule: /etc/sudoers.d/10-rcb-runtime"
+
+# The journal / syslog limits (the runtime's tools/system_log_limits.sh).
+JOURNAL="etc/systemd/journald.conf.d/rcb.conf"
+TIMER="etc/systemd/system/logrotate.timer.d/hourly.conf"
+[ -f "$SCRATCH/$JOURNAL" ] && [ -f "$SCRATCH/$TIMER" ] || fail "the setup script wrote no journal / logrotate limits"
+install -D -m 0644 -o root -g root "$SCRATCH/$JOURNAL" "$CHROOT_PATH/$JOURNAL"
+install -D -m 0644 -o root -g root "$SCRATCH/$TIMER" "$CHROOT_PATH/$TIMER"
+if [ -f "$SCRATCH/var/backups/rsyslog.logrotate.rcb-orig" ]; then
+  install -D -m 0644 -o root -g root "$SCRATCH/etc/logrotate.d/rsyslog" "$CHROOT_PATH/etc/logrotate.d/rsyslog"
+  install -D -m 0644 -o root -g root "$SCRATCH/var/backups/rsyslog.logrotate.rcb-orig" \
+    "$CHROOT_PATH/var/backups/rsyslog.logrotate.rcb-orig"
+fi
+echo "logs: journal 200 MB, logrotate hourly"
+
+# ---------------------------------------------------------------- 5. user-data
+# cloud-init reads it from the boot partition at the first boot. phase2-target checks it.
+[ -f "$BOOT/user-data" ] || fail "the image has no cloud-init user-data on its boot partition"
+[ -f "$BOOT/user-data.stock" ] || cp "$BOOT/user-data" "$BOOT/user-data.stock"
+sed "s/{{USER}}/$RCB_USER/g" "$PROFILE_DIR/boot/user-data" > "$BOOT/user-data"
+echo "user-data: the first boot creates the user $RCB_USER"

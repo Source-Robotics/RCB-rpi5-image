@@ -1,0 +1,32 @@
+#!/bin/sh
+# Names the box after its Raspberry Pi serial number: par6-<the last 4 characters>, so that each box on a
+# network has its own name (http://par6-xxxx.local:8081). Runs once, at the first boot (rcb-hostname.service).
+# Without a readable serial number the hostname stays as it is.
+set -eu
+
+MARK=/var/lib/rcb/hostname-set
+[ -e "$MARK" ] && exit 0
+
+serial=""
+if [ -r /proc/device-tree/serial-number ]; then
+    serial="$(tr -d '\0' < /proc/device-tree/serial-number)"
+fi
+if [ -z "$serial" ]; then
+    echo "rcb-set-hostname: no serial number, the hostname stays $(hostname)" >&2
+    exit 0
+fi
+
+suffix="$(printf '%s' "$serial" | tail -c 4 | tr 'A-Z' 'a-z')"
+name="par6-$suffix"
+
+printf '%s\n' "$name" > /etc/hostname
+hostname "$name"
+if grep -q '^127\.0\.1\.1' /etc/hosts 2>/dev/null; then
+    sed -i "s/^127\.0\.1\.1.*/127.0.1.1 $name/" /etc/hosts
+else
+    printf '127.0.1.1 %s\n' "$name" >> /etc/hosts
+fi
+
+mkdir -p "$(dirname "$MARK")"
+: > "$MARK"
+echo "rcb-set-hostname: $name"

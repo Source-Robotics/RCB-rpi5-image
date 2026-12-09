@@ -1,4 +1,4 @@
-.PHONY: focal-rt-ros2 jammy-rt-ros2 noble-rt-ros2 noble-rt clean
+.PHONY: focal-rt-ros2 jammy-rt-ros2 noble-rt-ros2 noble-rt par6 clean
 
 jammy-rt-ros2:
 	sudo ./ros-rt-img build jammy-rt jammy-rt-humble
@@ -14,6 +14,10 @@ noble-rt-ros2:
 # The real-time Ubuntu 24.04 image alone, without the ROS layer.
 noble-rt:
 	sudo ./ros-rt-img build noble-rt
+
+# The RCB robot box image: noble-rt plus the par6 layer (image_builder/data/par6).
+par6:
+	sudo ./ros-rt-img build noble-rt par6
 
 clean:
 	sudo ./ros-rt-img teardown

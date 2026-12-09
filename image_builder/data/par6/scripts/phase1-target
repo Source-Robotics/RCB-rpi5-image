@@ -1,0 +1,57 @@
+#!/bin/bash
+# par6 profile, inside the image: the packages and system settings of an RCB robot box.
+#
+# Each item comes from the runtime's own setup (RCB-Runtime: README "Set up a new Pi", scripts/install.sh,
+# scripts/setup_system.sh):
+#   - Python 3.11 next to the system's 3.12
+#   - the apt packages scripts/install.sh installs, plus fdtget / fdtput, git and avahi
+#   - the groups dialout, i2c, gpio and video
+#   - no login prompt on the UART the control board uses
+#   - the kernel and the boot firmware held, the apt timers off
+#   - the box names itself after its serial number at the first boot
+# The runtime itself is not installed here yet.
+
+set -xe -o pipefail
+
+export DEBIAN_FRONTEND=noninteractive
+
+# Python 3.11: the runtime's packages are pinned for it, Ubuntu 24.04 has 3.12. It comes from the deadsnakes PPA,
+# as on the reference robot.
+# /usr/bin/python3 stays 3.12 on purpose: apt's and cloud-init's own Python modules are built for 3.12, and
+# cloud-init has to work at the first boot. The runtime's .venv is made from 3.11 by name:
+#   PYTHON=/usr/bin/python3.11 ./scripts/install.sh
+apt-get update
+apt-get install -y software-properties-common
+add-apt-repository -y ppa:deadsnakes/ppa
+apt-get update
+apt-get install -y python3.11 python3.11-venv python3.11-dev
+
+# What scripts/install.sh installs with apt (the CAN and I2C tools; a compiler, for the Python packages that
+# have no prebuilt wheel), fdtget / fdtput for the setup script's SD card check, git to fetch the runtime, and
+# avahi so the box answers as <hostname>.local.
+apt-get install -y build-essential iproute2 net-tools can-utils i2c-tools device-tree-compiler git avahi-daemon
+
+# The groups the runtime's devices belong to (setup_system.sh: dialout the UART, i2c the OLED, gpio the header,
+# video the gripper's camera). The user joins them when cloud-init creates it (boot/user-data).
+for g in dialout i2c gpio video; do
+  getent group "$g" > /dev/null || groupadd --system "$g"
+done
+
+# No login prompt on the UART the control board uses (README "Free the UART from the console"). The serial
+# console is taken out of cmdline.txt by phase2-host.
+systemctl mask serial-getty@ttyAMA0.service
+
+# The kernel and the boot firmware stay as built: the real-time measurements were made on this kernel, and a
+# firmware update can replace the device trees phase2-host patches.
+apt-mark hold "linux-image-${LINUX_RT_VERSION}-raspi" "linux-headers-${LINUX_RT_VERSION}-raspi" linux-firmware-raspi
+
+# No package changes behind the user's back, as on the reference robot (noble-rt removes unattended-upgrades).
+systemctl disable apt-daily.timer apt-daily-upgrade.timer
+
+# The box names itself after its serial number at the first boot (rootfs/: rcb-hostname.service).
+chmod 755 /usr/local/sbin/rcb-set-hostname
+systemctl enable rcb-hostname.service
+
+# clean up to reduce image size
+apt-get clean
+rm -rf /var/lib/apt/lists/*

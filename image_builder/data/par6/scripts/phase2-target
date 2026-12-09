@@ -1,0 +1,21 @@
+#!/bin/bash
+# par6 profile, inside the image, last: checks of what the build wrote. A failure here stops the build.
+
+set -xe -o pipefail
+
+# The first boot's settings are valid for this image's cloud-init.
+cloud-init schema --config-file /boot/firmware/user-data
+
+# sudo's whole configuration parses with the runtime's rule in it.
+visudo -c
+
+# Python 3.11 is there, and python3 is still the system's own.
+python3.11 --version
+python3 --version
+
+# The hostname unit is enabled, the UART login prompt is masked.
+systemctl is-enabled rcb-hostname.service
+[ "$(systemctl is-enabled serial-getty@ttyAMA0.service 2>/dev/null || true)" = "masked" ]
+
+# The held packages.
+apt-mark showhold

@@ -1,0 +1,25 @@
+#cloud-config
+# RCB robot box: what the FIRST boot sets up. cloud-init reads this file once.
+#
+# The robot's user and its default password. The password is public (it is in the documentation), so change
+# it: log in and run `passwd`.
+
+users:
+  - name: {{USER}}
+    gecos: Robot
+    shell: /bin/bash
+    groups: [adm, sudo, dialout, i2c, gpio, video]
+    lock_passwd: false
+
+chpasswd:
+  expire: false
+  users:
+    - name: {{USER}}
+      password: boxsetup
+      type: text
+
+# Password logins over SSH, as on the stock image. New SSH host keys are made at the first boot.
+ssh_pwauth: true
+
+# The box names itself after its serial number (rcb-hostname.service), so cloud-init leaves the hostname alone.
+preserve_hostname: true

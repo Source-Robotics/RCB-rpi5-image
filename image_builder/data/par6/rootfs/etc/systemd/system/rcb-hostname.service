@@ -1,0 +1,16 @@
+[Unit]
+Description=Name the robot box after its serial number (first boot)
+DefaultDependencies=no
+After=systemd-remount-fs.service
+RequiresMountsFor=/var/lib /etc
+Before=cloud-init-local.service network-pre.target sysinit.target shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=!/var/lib/rcb/hostname-set
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/rcb-set-hostname
+
+[Install]
+WantedBy=sysinit.target
