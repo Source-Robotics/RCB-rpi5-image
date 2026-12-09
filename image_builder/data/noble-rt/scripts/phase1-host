@@ -5,10 +5,19 @@ set -e -o pipefail
 pushd $CACHE_DIR
 
 # # Get the kernel
+# The packages are an unchanged copy of
+# https://github.com/shuhaowu/rt-kernel-docker-builder/releases/tag/6.8.4-r11
+# kept in this repository's own release, so the image can still be built if
+# the original goes away. The checksum is checked on every build, also for a
+# file that is already in the cache.
 filename=rpi-rt-kernel-${LINUX_RT_VERSION}.zip
+kernel_url=https://github.com/Source-Robotics/RCB-rpi5-image/releases/download/kernel-6.8.4-rt11/RPI4.RT.Kernel.deb.packages.zip
+kernel_sha256=d864dcb481221b2c01628b21d1e7caf50ebaf5eb20e4f93e382c1ac4a3de2ffc
 if [ ! -f $filename ]; then
-  wget --progress=dot -e dotbytes=10M -O $filename https://github.com/shuhaowu/rt-kernel-docker-builder/releases/download/6.8.4-r11/RPI4.RT.Kernel.deb.packages.zip
+  wget --progress=dot -e dotbytes=10M -O $filename.part $kernel_url
+  mv $filename.part $filename
 fi
+echo "$kernel_sha256  $filename" | sha256sum --check -
 
 unzip $filename
 
