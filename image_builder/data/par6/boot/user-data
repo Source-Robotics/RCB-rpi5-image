@@ -20,7 +20,8 @@ chpasswd:
       password: boxsetup
       type: text
 
-# Password logins over SSH, as on the stock image. New SSH host keys are made at the first boot.
+# Password logins over SSH are ON, so a box with no screen and keyboard can be reached. The stock image has them
+# off (`ssh_pwauth: false`, read on the first card, 2026-12-09). New SSH host keys are made at the first boot.
 ssh_pwauth: true
 
 # The box names itself after its serial number (rcb-hostname.service), so cloud-init leaves the hostname alone.
