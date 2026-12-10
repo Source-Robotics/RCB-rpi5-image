@@ -1,0 +1,13 @@
+[Unit]
+Description=The robot box's dashboard on the normal web port 80 as well as 8081 (/etc/rcb/web-port.nft)
+# after them: nftables.service (off in Ubuntu, but someone may switch it on) starts with "flush ruleset"
+After=nftables.service ufw.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/rcb/web-port.nft
+ExecStop=/usr/sbin/nft delete table inet rcb_web
+
+[Install]
+WantedBy=multi-user.target

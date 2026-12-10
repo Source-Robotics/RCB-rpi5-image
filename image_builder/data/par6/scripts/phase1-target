@@ -11,7 +11,8 @@
 #   - the box names itself after its serial number at the first boot
 #   - Ethernet falls back to an address of its own when no router answers
 #   - the box's own Wi-Fi hotspot (hostapd), off until it is switched on at the front panel
-#   - a fixed Ethernet address can be set from the dashboard (rcb-network)
+#   - a fixed Ethernet address and the box's name can be set from the dashboard (rcb-network)
+#   - the dashboard also on port 80 (http://par6-xxxx.local, no ":8081")
 # The runtime itself goes in later, from its release bundle: phase2-host copies the bundle in, phase2-target
 # installs it with the runtime's own updater.
 
@@ -83,11 +84,20 @@ chmod 440 /etc/sudoers.d/20-rcb-hotspot
 visudo -cf /etc/sudoers.d/20-rcb-hotspot
 
 # The Ethernet address, automatic or fixed, set from the dashboard; a change is undone after 2 minutes unless kept
-# (rootfs/: rcb-network; the user, 2026-12-10). The front panel puts it back to automatic.
+# (rootfs/: rcb-network; the user, 2026-12-10). The front panel puts it back to automatic. Before a fixed address is
+# tried, and at each start for the kept one (rcb-network.service), the box asks the network whether another device
+# answers on it (arping -D, iputils-arping). rcb-network also renames the box (NAME.local, the hotspot's name).
+apt-get install -y iputils-arping
 chmod 755 /usr/local/sbin/rcb-network
+systemctl enable rcb-network.service
 printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/rcb-network\n' "$RCB_USER" > /etc/sudoers.d/21-rcb-network
 chmod 440 /etc/sudoers.d/21-rcb-network
 visudo -cf /etc/sudoers.d/21-rcb-network
+
+# The dashboard on the normal web port too: http://par6-xxxx.local and http://10.42.0.1, without ":8081"
+# (rootfs/: etc/rcb/web-port.nft, rcb-web-port.service: port 80 is redirected to 8081 in a table of its own).
+apt-get install -y nftables
+systemctl enable rcb-web-port.service
 
 # clean up to reduce image size
 apt-get clean

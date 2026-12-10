@@ -1,0 +1,12 @@
+#!/usr/sbin/nft -f
+# The dashboard without ":8081" (the user, 2026-12-10): connections to the normal web port 80 go to the dashboard's
+# port 8081, so http://par6-xxxx.local and http://10.42.0.1 open it. 8081 keeps working. Loaded by
+# rcb-web-port.service; its own table, so nothing else's rules are touched (no flush ruleset).
+table inet rcb_web
+delete table inet rcb_web
+table inet rcb_web {
+    chain prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+        tcp dport 80 redirect to :8081
+    }
+}

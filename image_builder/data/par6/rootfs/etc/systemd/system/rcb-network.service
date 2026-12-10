@@ -1,0 +1,17 @@
+[Unit]
+Description=The robot box's fixed Ethernet address: checked at the start that no other device has it (rcb-network)
+Documentation=file:/usr/local/sbin/rcb-network
+After=systemd-networkd.service
+Wants=systemd-networkd.service
+# Only with a fixed address: automatic needs no check
+ConditionPathExists=/var/lib/rcb/network/kept
+
+[Service]
+# exec, not oneshot: the check waits for the cable and asks the network (a few seconds), and nothing has to wait
+# for it. As a oneshot it held back multi-user.target, and with it the runtime's start, by about 7 s.
+Type=exec
+ExecStart=/usr/local/sbin/rcb-network boot
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

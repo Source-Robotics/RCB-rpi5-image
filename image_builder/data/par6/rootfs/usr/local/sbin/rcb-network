@@ -12,6 +12,17 @@
 #   rcb-network keep                    keep the change being tried
 #   rcb-network undo                    undo it now (what the 2-minute timer runs)
 #   rcb-network auto                    automatic at once, kept: the front panel's way back
+#   rcb-network boot                    at the start (rcb-network.service): the kept fixed address checked
+#   rcb-network recheck                 check a fixed address another device had again, and use it if it is free
+#   rcb-network name NAME               the box's name (hostname): NAME.local, and the hotspot's Wi-Fi name
+#   status also prints name, and conflict / conflict_mac while another device has the kept fixed address
+#
+# Another device on the same address: before a fixed address is tried, the box asks the network whether any device
+# answers on it (an ARP probe, arping -D) and refuses it if one does. At each start it asks again for the kept fixed
+# address: a router may have given it to a phone while the box was off. If one answers, the box does not fight over
+# the address: it takes an automatic one for that start (a file in /run/netplan, gone at the next start), logs it and
+# shows it (conflict=): the dashboard's Network card and the front panel say so, and "recheck" takes the fixed
+# address back once it is free. Without a cable the check cannot be made, and is skipped.
 #
 # Automatic is the image's own netplan (50-cloud-init.yaml, 90-rcb-eth0.yaml): the router's address (DHCP), or a
 # 169.254.x.x address the box gives itself when no router answers. A fixed address has no 169.254 address next to it.
@@ -113,8 +124,8 @@ yaml_fixed() {   # ADDRESS/PREFIX GATEWAY DNS
     [ "$3" = - ] || echo "      nameservers: {addresses: [$(echo "$3" | sed 's/,/, /g')]}"
 }
 
-yaml_auto() {    # hides a kept fixed address while automatic is tried: the image's own files remain
-    echo "# rcb-network: automatic (the image's own Ethernet setting) while it is tried ($(date -Is))"
+yaml_auto() {    # hides a kept fixed address (automatic tried, or another device on it): the image's own files remain
+    echo "# rcb-network: automatic (the image's own Ethernet setting): ${1:-tried} ($(date -Is))"
     echo "network:"
     echo "  version: 2"
 }
@@ -132,7 +143,47 @@ stop_timer() {   # never from undo: the undo may be this timer's own service
 
 val() { sed -n "s/^$1=//p" "$2" 2>/dev/null | head -n 1; }
 
+# probe ADDRESS: does ANOTHER device answer on it? (arping -D asks from 0.0.0.0, so the box's own address does not
+# answer.) 0 and that device's network card (MAC) printed: one does; 1: none does; 2: cannot tell (no arping, no
+# cable, an arping error).
+probe() {
+    command -v arping > /dev/null || return 2
+    [ "$(cat "/sys/class/net/$IFACE/carrier" 2>/dev/null)" = 1 ] || return 2
+    _out=$(arping -D -I "$IFACE" -c 2 -w 3 "$1" 2>/dev/null) && return 1
+    _mac=$(echo "$_out" | sed -n 's/.*reply from [0-9.]* \[\([0-9A-Fa-f:]*\)\].*/\1/p' | head -n 1 | tr 'A-F' 'a-f')
+    [ -n "$_mac" ] || return 2
+    echo "$_mac"
+}
+
+# guard: with a kept fixed address and nothing being tried, check that no other device answers on it. If one does,
+# the box takes an automatic address for this start instead of fighting over it, and says so.
+guard() {
+    [ -s "$DIR/kept" ] && [ ! -s "$RUN/try" ] || return 0
+    _a=$(val address "$DIR/kept")
+    _a=${_a%/*}
+    _rc=0
+    _mac=$(probe "$_a") || _rc=$?
+    [ $_rc -eq 0 ] || return 0
+    mkdir -p "$(dirname "$TRY")"
+    (umask 077; yaml_auto "another device uses the fixed address $_a" > "$TRY.new")
+    mv "$TRY.new" "$TRY"
+    printf 'address=%s\nmac=%s\nat=%s\n' "$_a" "$_mac" "$(date -Is)" > "$RUN/conflict.new"
+    chmod 644 "$RUN/conflict.new"
+    mv "$RUN/conflict.new" "$RUN/conflict"
+    log "another device (network card $_mac) answers on the fixed address $_a: the box uses an automatic address until the next start or a recheck"
+    apply || log "guard: netplan / networkd failed, see the journal"
+}
+
+check_name() {
+    case "$1" in
+        ''|-*|*-|*[!a-z0-9-]*)
+            fail "a name has lowercase letters, digits and hyphens, and does not start or end with a hyphen" ;;
+    esac
+    [ ${#1} -le 32 ] || fail "a name has at most 32 characters (it is also the hotspot's Wi-Fi name)"
+}
+
 status() {
+    echo "name=$(hostname)"
     if [ -s "$DIR/kept" ]; then
         echo "mode=fixed"
         echo "address=$(val address "$DIR/kept")"
@@ -150,6 +201,10 @@ status() {
         left=$(( ${until_:-0} - $(date +%s) ))
         [ $left -ge 0 ] || left=0
         echo "try_left=$left"
+    fi
+    if [ -s "$RUN/conflict" ]; then
+        echo "conflict=$(val address "$RUN/conflict")"
+        echo "conflict_mac=$(val mac "$RUN/conflict")"
     fi
 }
 
@@ -173,15 +228,20 @@ case "${1:-}" in
                 addr=- gw=- dns=- ;;
             fixed)
                 check_fixed "${3:-}" "${4:--}" "${5:--}"
+                rc=0
+                mac=$(probe "$addr") || rc=$?
+                [ $rc -ne 0 ] || fail "another device already uses $addr (its network card: $mac): pick another address"
+                [ $rc -eq 1 ] && checked=yes || checked=no
                 addr=$addr/$prefix ;;
             *) fail "try what? auto, or fixed ADDRESS/PREFIX [GATEWAY] [DNS]" ;;
         esac
         stop_timer
+        rm -f "$RUN/conflict"                   # the file in /run/netplan that went with it is replaced now
         mkdir -p "$(dirname "$TRY")"
         if [ "$what" = fixed ]; then
             (umask 077; yaml_fixed "$addr" "$gw" "$dns" > "$TRY.new")
         else
-            (umask 077; yaml_auto > "$TRY.new")
+            (umask 077; yaml_auto "tried" > "$TRY.new")
         fi
         mv "$TRY.new" "$TRY"
         printf 'mode=%s\naddress=%s\ngateway=%s\ndns=%s\nuntil=%s\n' "$what" "$addr" "$gw" "$dns" \
@@ -194,7 +254,8 @@ case "${1:-}" in
             fail "the 2-minute undo could not be set up, so nothing was changed"
         fi
         if [ "$what" = fixed ]; then
-            log "trying the fixed address $addr (gateway $gw, DNS $dns): undone in ${TRY_S} s unless kept"
+            log "trying the fixed address $addr (gateway $gw, DNS $dns; no other device on it: $checked): undone in ${TRY_S} s unless kept"
+            echo "checked=$checked"
         else
             log "trying automatic: undone in ${TRY_S} s unless kept"
         fi
@@ -236,17 +297,72 @@ case "${1:-}" in
             rm -f "$TRY" "$RUN/try"
             apply || log "undo: netplan / networkd failed, see the journal"
             log "the change being tried was undone: back to the kept setting"
+            guard                               # the kept fixed address may have another device on it
         fi
         status
         ;;
     auto)
         stop_timer
-        rm -f "$TRY" "$RUN/try" "$KEPT" "$DIR/kept"
+        rm -f "$TRY" "$RUN/try" "$KEPT" "$DIR/kept" "$RUN/conflict"
         apply || fail "netplan / networkd failed, see the journal"
         sync
         log "automatic (from the front panel)"
         status
         ;;
-    *) echo "usage: rcb-network status | try auto | try fixed ADDRESS/PREFIX [GATEWAY] [DNS] | keep | undo | auto" >&2
+    boot)
+        # At the start: once the cable is up (networkd sets a fixed address as soon as it is), is the kept fixed
+        # address someone else's now? A router may have given it to a phone while the box was off.
+        if [ -s "$DIR/kept" ]; then
+            i=0
+            while [ "$(cat "/sys/class/net/$IFACE/carrier" 2>/dev/null)" != 1 ] && [ $i -lt 20 ]; do
+                sleep 1
+                i=$((i + 1))
+            done
+            sleep 1
+            guard
+        fi
+        status
+        ;;
+    recheck)
+        if [ -s "$RUN/conflict" ]; then
+            a=$(val address "$RUN/conflict")
+            rc=0
+            mac=$(probe "$a") || rc=$?
+            if [ $rc -eq 1 ]; then
+                rm -f "$TRY" "$RUN/conflict"
+                apply || fail "netplan / networkd failed, see the journal"
+                log "the fixed address $a is free again: the box uses it"
+            elif [ $rc -eq 0 ]; then
+                sed -i "s/^mac=.*/mac=$mac/" "$RUN/conflict"
+                log "recheck: another device (network card $mac) still answers on $a"
+            else
+                log "recheck: cannot check $a (no cable?)"
+            fi
+        fi
+        status
+        ;;
+    name)
+        new=${2:-}
+        check_name "$new"
+        old=$(hostname)
+        if [ "$new" != "$old" ]; then
+            hostnamectl set-hostname "$new" 2>/dev/null || { printf '%s\n' "$new" > /etc/hostname; hostname "$new"; }
+            if grep -q '^127\.0\.1\.1' /etc/hosts 2>/dev/null; then
+                sed -i "s/^127\.0\.1\.1.*/127.0.1.1 $new/" /etc/hosts
+            else
+                printf '127.0.1.1 %s\n' "$new" >> /etc/hosts
+            fi
+            sync
+            systemctl try-restart avahi-daemon.service 2>/dev/null || true      # NAME.local from now
+            # The hotspot's Wi-Fi network has the box's name: on again with the new one, if it is on
+            if [ -e /var/lib/rcb/hotspot/enabled ] && [ -x /usr/local/sbin/rcb-hotspot ]; then
+                /usr/local/sbin/rcb-hotspot on > /dev/null 2>&1 || log "the hotspot did not start again with the new name"
+            fi
+            log "the box's name: $old -> $new"
+        fi
+        status
+        ;;
+    *) echo "usage: rcb-network status | try auto | try fixed ADDRESS/PREFIX [GATEWAY] [DNS] | keep | undo | auto |" \
+            "boot | recheck | name NAME" >&2
        exit 2 ;;
 esac
