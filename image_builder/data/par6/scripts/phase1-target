@@ -9,6 +9,8 @@
 #   - no login prompt on the UART the control board uses
 #   - the kernel and the boot firmware held, the apt timers off
 #   - the box names itself after its serial number at the first boot
+#   - Ethernet falls back to an address of its own when no router answers
+#   - the box's own Wi-Fi hotspot (hostapd), off until it is switched on at the front panel
 # The runtime itself goes in later, from its release bundle: phase2-host copies the bundle in, phase2-target
 # installs it with the runtime's own updater.
 
@@ -63,6 +65,21 @@ systemctl disable apt-daily.timer apt-daily-upgrade.timer
 # The box names itself after its serial number at the first boot (rootfs/: rcb-hostname.service).
 chmod 755 /usr/local/sbin/rcb-set-hostname
 systemctl enable rcb-hostname.service
+
+# Ethernet: the router's address, or one the box gives itself when no router answers (rootfs/etc/netplan/
+# 90-rcb-eth0.yaml; tried on the test Pi, 2026-12-10). Netplan wants its files readable by root only.
+chmod 600 /etc/netplan/90-rcb-eth0.yaml
+
+# The box's own Wi-Fi hotspot, switched on and off with the front-panel buttons (rootfs/: rcb-hotspot,
+# rcb-hotspot.service, rcb-hotspot-ap.service; tried on the test Pi, 2026-12-10). Off until someone switches it on.
+# hostapd's own service stays masked, as Ubuntu installs it: rcb-hotspot-ap.service runs hostapd with its own file.
+apt-get install -y hostapd iw
+systemctl is-enabled hostapd.service 2>/dev/null | grep -qx masked || systemctl mask hostapd.service
+chmod 755 /usr/local/sbin/rcb-hotspot
+systemctl enable rcb-hotspot.service
+printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/rcb-hotspot\n' "$RCB_USER" > /etc/sudoers.d/20-rcb-hotspot
+chmod 440 /etc/sudoers.d/20-rcb-hotspot
+visudo -cf /etc/sudoers.d/20-rcb-hotspot
 
 # clean up to reduce image size
 apt-get clean

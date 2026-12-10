@@ -1,0 +1,13 @@
+[Unit]
+Description=The robot box's Wi-Fi hotspot, on again at the start if it was on (rcb-hotspot)
+After=systemd-networkd.service
+Wants=systemd-networkd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=60
+ExecStart=/usr/local/sbin/rcb-hotspot boot
+
+[Install]
+WantedBy=multi-user.target

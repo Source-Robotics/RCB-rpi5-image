@@ -1,0 +1,9 @@
+[Unit]
+Description=The robot box's Wi-Fi hotspot: hostapd (started and stopped by rcb-hotspot)
+After=sys-subsystem-net-devices-wlan0.device
+BindsTo=sys-subsystem-net-devices-wlan0.device
+
+[Service]
+ExecStart=/usr/sbin/hostapd /run/rcb-hotspot/hostapd.conf
+Restart=on-failure
+RestartSec=5

@@ -1,0 +1,156 @@
+#!/bin/sh
+# rcb-hotspot: the robot box's own Wi-Fi network, switched on and off with the box's front-panel buttons
+# (RCB-Runtime: supervisor/ui, the Settings item "Wi-Fi hotspot"). A phone or a laptop joins it and opens the
+# dashboard at http://10.42.0.1:8081: no router, no cable (the user, 2026-12-10).
+#
+#   rcb-hotspot status     key=value lines: state (on, off, starting or failed), ssid, password, address, clients
+#   rcb-hotspot on | off   switches it, and keeps the choice for the next start
+#   rcb-hotspot boot       at the start (rcb-hotspot.service): on again if it was on
+#
+# Runs as root. /etc/sudoers.d/20-rcb-hotspot lets the robot's user run it without a password: the front panel runs
+# it through sudo -n.
+# The network's name is the box's own (par6-xxxx). Its WPA2 password is made the first time the hotspot is switched
+# on, one per box, kept here (root only) and shown on the front panel, so only someone at the box can read it.
+# The box hands out addresses 10.42.0.10 to .59 and no router: a phone keeps its mobile data and a laptop its other
+# network, and nothing is forwarded between the hotspot and the Ethernet port.
+# hostapd runs as rcb-hotspot-ap.service; the address and the address server are systemd-networkd's
+# (a .network file in /run, made at each start of the hotspot).
+set -eu
+
+IFACE=wlan0
+ADDR=10.42.0.1
+DIR=/var/lib/rcb/hotspot
+RUN=/run/rcb-hotspot
+NET=/run/systemd/network/20-rcb-hotspot.network
+UNIT=rcb-hotspot-ap.service
+CHANNEL=6
+
+fail() { echo "error=$*"; exit 1; }
+
+ssid() { hostname; }
+
+password() {
+    if [ ! -s "$DIR/password" ]; then
+        # 12 characters, without the ones that look alike (0 O 1 l i): about 59 bits
+        (umask 077; LC_ALL=C tr -dc 'abcdefghjkmnpqrstuvwxyz23456789' < /dev/urandom | head -c 12 > "$DIR/password")
+    fi
+    cat "$DIR/password"
+}
+
+unblock() {
+    for r in /sys/class/rfkill/rfkill*; do
+        [ -e "$r/type" ] && [ "$(cat "$r/type")" = wlan ] && echo 0 > "$r/soft" || true
+    done
+}
+
+start() {
+    [ -e "/sys/class/net/$IFACE" ] || fail "this box has no Wi-Fi ($IFACE)"
+    command -v hostapd > /dev/null || fail "hostapd is not installed"
+    unblock
+    mkdir -p "$RUN"
+    chmod 700 "$RUN"
+    (umask 077; cat > "$RUN/hostapd.conf" <<EOF
+interface=$IFACE
+driver=nl80211
+ssid=$(ssid)
+hw_mode=g
+channel=$CHANNEL
+ieee80211n=1
+wmm_enabled=1
+auth_algs=1
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase=$(password)
+ctrl_interface=$RUN/ctrl
+EOF
+)
+    mkdir -p "$(dirname "$NET")"
+    cat > "$NET" <<EOF
+# rcb-hotspot: the hotspot's address and its address server (made at each start of the hotspot)
+[Match]
+Name=$IFACE
+
+[Network]
+Address=$ADDR/24
+DHCPServer=yes
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+ConfigureWithoutCarrier=yes
+
+[DHCPServer]
+PoolOffset=10
+PoolSize=50
+EmitRouter=no
+EmitDNS=no
+EOF
+    systemctl restart "$UNIT"
+    networkctl reload
+    networkctl reconfigure "$IFACE" 2>/dev/null || true
+}
+
+stop() {
+    systemctl stop "$UNIT" 2>/dev/null || true
+    if [ -e "$NET" ]; then
+        rm -f "$NET"
+        networkctl reload
+    fi
+    ip addr flush dev "$IFACE" 2>/dev/null || true
+    ip link set "$IFACE" down 2>/dev/null || true
+}
+
+status() {
+    ap="$(systemctl show -p ActiveState --value "$UNIT" 2>/dev/null || echo unknown)"
+    if [ ! -e "$DIR/enabled" ]; then
+        echo "state=off"
+    elif [ "$ap" = active ] && ip -4 addr show dev "$IFACE" 2>/dev/null | grep -q "inet $ADDR/"; then
+        echo "state=on"
+    elif [ "$ap" = active ] || [ "$ap" = activating ]; then
+        echo "state=starting"
+    else
+        echo "state=failed"
+    fi
+    echo "ssid=$(ssid)"
+    [ -s "$DIR/password" ] && echo "password=$(cat "$DIR/password")"
+    echo "address=$ADDR"
+    if command -v iw > /dev/null && [ -e "$DIR/enabled" ]; then
+        echo "clients=$(iw dev "$IFACE" station dump 2>/dev/null | grep -c '^Station' || true)"
+    fi
+}
+
+[ "$(id -u)" = 0 ] || fail "run it as root (sudo)"
+mkdir -p "$DIR"
+chmod 700 "$DIR"
+
+case "${1:-}" in
+    status) status ;;
+    on)
+        rm -f "$DIR/boot-try"
+        touch "$DIR/enabled"
+        password > /dev/null
+        start
+        status
+        ;;
+    off)
+        rm -f "$DIR/enabled" "$DIR/boot-try"
+        stop
+        status
+        ;;
+    boot)
+        # A start that froze the box must not freeze it again at every start: the mark is made before the hotspot
+        # starts and taken away a minute later. Found at a start, it means the last start with the hotspot did not
+        # get that far: the hotspot is switched off and the box starts without it.
+        if [ -e "$DIR/enabled" ]; then
+            if [ -e "$DIR/boot-try" ]; then
+                rm -f "$DIR/enabled" "$DIR/boot-try"
+                echo "rcb-hotspot: the last start with the hotspot on did not finish: it is switched off" >&2
+                exit 0
+            fi
+            touch "$DIR/boot-try"
+            sync
+            start
+            systemd-run --quiet --on-active=60 --unit=rcb-hotspot-boot-ok /bin/rm -f "$DIR/boot-try" || true
+        fi
+        ;;
+    *) echo "usage: rcb-hotspot status | on | off | boot" >&2; exit 2 ;;
+esac

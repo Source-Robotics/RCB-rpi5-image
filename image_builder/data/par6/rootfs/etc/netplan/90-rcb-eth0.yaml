@@ -1,0 +1,10 @@
+# The box's Ethernet port: its address from the network's router (DHCP, Ubuntu's own 50-cloud-init.yaml), and when
+# no router answers, an address it gives itself (169.254.x.x), as Windows and macOS do. So a computer on a cable
+# straight to the box, or on a switch with nothing else, reaches it at http://par6-xxxx.local:8081 with nothing set
+# by hand (option 3 of the network question, the user, 2026-12-10). With a router the box keeps only the router's
+# address. Netplan merges this file with 50-cloud-init.yaml.
+network:
+  version: 2
+  ethernets:
+    eth0:
+      link-local: [ipv4, ipv6]
