@@ -8,6 +8,7 @@ Type=oneshot
 RemainAfterExit=yes
 TimeoutStartSec=60
 ExecStart=/usr/local/sbin/rcb-hotspot boot
+ExecStop=/usr/local/sbin/rcb-hotspot shutdown
 
 [Install]
 WantedBy=multi-user.target

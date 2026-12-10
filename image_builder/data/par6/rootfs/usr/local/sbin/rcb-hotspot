@@ -6,6 +6,7 @@
 #   rcb-hotspot status     key=value lines: state (on, off, starting or failed), ssid, password, address, clients
 #   rcb-hotspot on | off   switches it, and keeps the choice for the next start
 #   rcb-hotspot boot       at the start (rcb-hotspot.service): on again if it was on
+#   rcb-hotspot shutdown   at a clean shutdown (the same service): the start got through
 #
 # Runs as root. /etc/sudoers.d/20-rcb-hotspot lets the robot's user run it without a password: the front panel runs
 # it through sudo -n.
@@ -153,5 +154,11 @@ case "${1:-}" in
             systemd-run --quiet --on-active=60 --unit=rcb-hotspot-boot-ok /bin/rm -f "$DIR/boot-try" || true
         fi
         ;;
-    *) echo "usage: rcb-hotspot status | on | off | boot" >&2; exit 2 ;;
+    shutdown)
+        # A clean shutdown or reboot (rcb-hotspot.service's ExecStop): the start got through, also when the box is
+        # restarted within the minute (the test Pi, 2026-12-10: three quick reboots switched the hotspot off before
+        # this). Only a freeze or a power cut leaves the mark behind.
+        rm -f "$DIR/boot-try"
+        ;;
+    *) echo "usage: rcb-hotspot status | on | off | boot | shutdown" >&2; exit 2 ;;
 esac
