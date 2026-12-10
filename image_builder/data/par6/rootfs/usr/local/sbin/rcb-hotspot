@@ -143,6 +143,7 @@ case "${1:-}" in
         if [ -e "$DIR/enabled" ]; then
             if [ -e "$DIR/boot-try" ]; then
                 rm -f "$DIR/enabled" "$DIR/boot-try"
+                stop
                 echo "rcb-hotspot: the last start with the hotspot on did not finish: it is switched off" >&2
                 exit 0
             fi
