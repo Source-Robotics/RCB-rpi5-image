@@ -11,6 +11,7 @@
 #   - the box names itself after its serial number at the first boot
 #   - Ethernet falls back to an address of its own when no router answers
 #   - the box's own Wi-Fi hotspot (hostapd), off until it is switched on at the front panel
+#   - a fixed Ethernet address can be set from the dashboard (rcb-network)
 # The runtime itself goes in later, from its release bundle: phase2-host copies the bundle in, phase2-target
 # installs it with the runtime's own updater.
 
@@ -80,6 +81,13 @@ systemctl enable rcb-hotspot.service
 printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/rcb-hotspot\n' "$RCB_USER" > /etc/sudoers.d/20-rcb-hotspot
 chmod 440 /etc/sudoers.d/20-rcb-hotspot
 visudo -cf /etc/sudoers.d/20-rcb-hotspot
+
+# The Ethernet address, automatic or fixed, set from the dashboard; a change is undone after 2 minutes unless kept
+# (rootfs/: rcb-network; the user, 2026-12-10). The front panel puts it back to automatic.
+chmod 755 /usr/local/sbin/rcb-network
+printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/rcb-network\n' "$RCB_USER" > /etc/sudoers.d/21-rcb-network
+chmod 440 /etc/sudoers.d/21-rcb-network
+visudo -cf /etc/sudoers.d/21-rcb-network
 
 # clean up to reduce image size
 apt-get clean

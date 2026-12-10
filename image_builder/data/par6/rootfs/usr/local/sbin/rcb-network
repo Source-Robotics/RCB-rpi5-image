@@ -1,0 +1,252 @@
+#!/bin/sh
+# rcb-network: the robot box's Ethernet address, automatic or fixed. Set from the dashboard (RCB-Runtime:
+# gui_network_card.py); put back to automatic with the front-panel buttons (Settings, "Ethernet to auto")
+# (the user, 2026-12-10: "do both A and B").
+#
+#   rcb-network status                  key=value lines: mode (auto or fixed), address, gateway, dns of the kept
+#                                       setting; while a change is tried also trying (auto or fixed), try_address,
+#                                       try_gateway, try_dns, try_left (seconds)
+#   rcb-network try auto                try automatic again
+#   rcb-network try fixed ADDRESS/PREFIX [GATEWAY|-] [DNS[,DNS...]|-]
+#                                       try a fixed address
+#   rcb-network keep                    keep the change being tried
+#   rcb-network undo                    undo it now (what the 2-minute timer runs)
+#   rcb-network auto                    automatic at once, kept: the front panel's way back
+#
+# Automatic is the image's own netplan (50-cloud-init.yaml, 90-rcb-eth0.yaml): the router's address (DHCP), or a
+# 169.254.x.x address the box gives itself when no router answers. A fixed address has no 169.254 address next to it.
+#
+# A change is only TRIED at first: it is written to /run/netplan (gone at the next start) and undone after 2 minutes
+# unless someone keeps it, so a wrong address cannot cut the box off its network for longer than that, and a restart
+# also brings the kept setting back. Kept, it is /etc/netplan/91-rcb-eth0.yaml; while a change is tried, a file of the
+# same name in /run/netplan hides that one (netplan reads /run's file instead of /etc's).
+# Applied with netplan generate + networkctl reload + reconfigure eth0 only: the hotspot (wlan0) is not touched.
+#
+# The setting is not secret: the kept one and the one tried are also written to /var/lib/rcb/network/kept and
+# /run/rcb-network/try (readable by all), so the dashboard and the front panel read them without sudo.
+# Runs as root. /etc/sudoers.d/21-rcb-network lets the robot's user run it without a password.
+set -eu
+set -f                  # no wildcards: the arguments come from the dashboard
+
+IFACE=eth0
+NAME=91-rcb-eth0.yaml
+KEPT=/etc/netplan/$NAME
+TRY=/run/netplan/$NAME
+DIR=/var/lib/rcb/network
+RUN=/run/rcb-network
+TRY_S=120
+TIMER=rcb-network-undo
+SELF=/usr/local/sbin/rcb-network
+
+fail() { echo "error=$*"; exit 1; }
+log() { logger -t rcb-network "$*" 2>/dev/null || true; }
+
+# --- IPv4 addresses as numbers ---------------------------------------------------------------------------------
+ip2int() {   # a.b.c.d -> one number; fails on anything else (no leading zeros: the shell reads 010 as octal)
+    case "$1" in ''|*[!0-9.]*|*..*|.*|*.) return 1 ;; esac
+    _ifs=$IFS; IFS=.; set -- $1; IFS=$_ifs
+    [ $# -eq 4 ] || return 1
+    for _o in "$@"; do
+        case "$_o" in 0?*) return 1 ;; esac
+        [ ${#_o} -le 3 ] && [ "$_o" -le 255 ] || return 1
+    done
+    echo $(( ($1 << 24) + ($2 << 16) + ($3 << 8) + $4 ))
+}
+
+int2ip() { echo "$(( $1 >> 24 & 255 )).$(( $1 >> 16 & 255 )).$(( $1 >> 8 & 255 )).$(( $1 & 255 ))"; }
+
+mask() { echo $(( (0xFFFFFFFF << (32 - $1)) & 0xFFFFFFFF )); }
+
+# check_fixed ADDRESS/PREFIX GATEWAY DNS: fails with a sentence a person can act on. The dashboard checks the same
+# first (utility/ethernet.py check_fixed); this is the last word.
+check_fixed() {
+    addr=${1%/*}
+    prefix=${1#*/}
+    [ -n "$1" ] && [ "$addr" != "$1" ] || fail "give the address with its prefix, e.g. 192.168.1.50/24"
+    case "$prefix" in ''|*[!0-9]*) fail "the prefix must be a number from 8 to 30 (24 = 255.255.255.0)" ;; esac
+    [ "$prefix" -ge 8 ] && [ "$prefix" -le 30 ] || fail "the prefix must be from 8 to 30 (24 = 255.255.255.0)"
+    a=$(ip2int "$addr") || fail "$addr is not an IPv4 address"
+    m=$(mask "$prefix")
+    net=$(( a & m ))
+    bc=$(( net | (~m & 0xFFFFFFFF) ))
+    first=$(( a >> 24 ))
+    [ $first -ne 0 ] && [ $first -ne 127 ] && [ $first -lt 224 ] || fail "$addr cannot be a device's address"
+    [ $(( a & 0xFFFF0000 )) -ne $(( (169 << 24) + (254 << 16) )) ] \
+        || fail "169.254.x.x addresses are the automatic ones: choose automatic instead"
+    [ $a -ne $net ] || fail "$addr is the network's own address ($(int2ip $net)/$prefix): pick another"
+    [ $a -ne $bc ] || fail "$addr is the network's broadcast address: pick another"
+    # The hotspot's network (rcb-hotspot: 10.42.0.0/24) must not overlap this one
+    hs=$(( (10 << 24) + (42 << 16) ))
+    p=$prefix; [ $p -le 24 ] || p=24
+    pm=$(mask $p)
+    [ $(( a & pm )) -ne $(( hs & pm )) ] || fail "it overlaps the box's Wi-Fi hotspot (10.42.0.x): pick another range"
+    gw=${2:--}
+    if [ "$gw" != - ]; then
+        g=$(ip2int "$gw") || fail "the gateway $gw is not an IPv4 address"
+        [ $(( g & m )) -eq $net ] || fail "the gateway $gw is not in $(int2ip $net)/$prefix: it must be in the same range"
+        [ $g -ne $a ] || fail "the gateway is the box's own address"
+        [ $g -ne $net ] && [ $g -ne $bc ] || fail "the gateway $gw cannot be the network's own or broadcast address"
+    fi
+    dns=${3:--}
+    if [ "$dns" != - ]; then
+        _n=0
+        for d in $(echo "$dns" | tr ',' ' '); do
+            ip2int "$d" > /dev/null || fail "the DNS server $d is not an IPv4 address"
+            _n=$((_n + 1))
+        done
+        [ $_n -ge 1 ] && [ $_n -le 3 ] || fail "give one to three DNS servers"
+        dns=$(echo "$dns" | tr ' ' ',' | tr -s ',' | sed 's/^,//; s/,$//')
+    fi
+}
+
+# --- netplan --------------------------------------------------------------------------------------------------------
+yaml_fixed() {   # ADDRESS/PREFIX GATEWAY DNS
+    echo "# rcb-network: a fixed Ethernet address, set from the dashboard ($(date -Is))"
+    echo "network:"
+    echo "  version: 2"
+    echo "  ethernets:"
+    echo "    $IFACE:"
+    echo "      dhcp4: false"
+    echo "      link-local: [ipv6]"
+    echo "      addresses: [$1]"
+    [ "$2" = - ] || echo "      routes: [{to: default, via: $2}]"
+    [ "$3" = - ] || echo "      nameservers: {addresses: [$(echo "$3" | sed 's/,/, /g')]}"
+}
+
+yaml_auto() {    # hides a kept fixed address while automatic is tried: the image's own files remain
+    echo "# rcb-network: automatic (the image's own Ethernet setting) while it is tried ($(date -Is))"
+    echo "network:"
+    echo "  version: 2"
+}
+
+apply() {   # (explicit returns: set -e does not stop a function called in an if)
+    netplan generate || return 1
+    networkctl reload || return 1
+    networkctl reconfigure "$IFACE" 2>/dev/null || true
+}
+
+stop_timer() {   # never from undo: the undo may be this timer's own service
+    systemctl stop "$TIMER.timer" "$TIMER.service" 2>/dev/null || true
+    systemctl reset-failed "$TIMER.timer" "$TIMER.service" 2>/dev/null || true
+}
+
+val() { sed -n "s/^$1=//p" "$2" 2>/dev/null | head -n 1; }
+
+status() {
+    if [ -s "$DIR/kept" ]; then
+        echo "mode=fixed"
+        echo "address=$(val address "$DIR/kept")"
+        echo "gateway=$(val gateway "$DIR/kept")"
+        echo "dns=$(val dns "$DIR/kept")"
+    else
+        echo "mode=auto"
+    fi
+    if [ -s "$RUN/try" ]; then
+        echo "trying=$(val mode "$RUN/try")"
+        echo "try_address=$(val address "$RUN/try")"
+        echo "try_gateway=$(val gateway "$RUN/try")"
+        echo "try_dns=$(val dns "$RUN/try")"
+        until_=$(val until "$RUN/try")
+        left=$(( ${until_:-0} - $(date +%s) ))
+        [ $left -ge 0 ] || left=0
+        echo "try_left=$left"
+    fi
+}
+
+[ "$(id -u)" = 0 ] || fail "run it as root (sudo)"
+mkdir -p "$DIR" "$RUN"
+chmod 755 "$DIR" "$RUN"
+# One change at a time: the dashboard and the front panel may ask together
+exec 9> "$RUN/lock"
+flock -w 30 9 || fail "another network change is still running"
+
+case "${1:-}" in
+    status) status ;;
+    try)
+        what=${2:-}
+        case "$what" in
+            auto)
+                if [ ! -s "$DIR/kept" ] && [ ! -s "$RUN/try" ]; then
+                    status                      # automatic already: nothing to try
+                    exit 0
+                fi
+                addr=- gw=- dns=- ;;
+            fixed)
+                check_fixed "${3:-}" "${4:--}" "${5:--}"
+                addr=$addr/$prefix ;;
+            *) fail "try what? auto, or fixed ADDRESS/PREFIX [GATEWAY] [DNS]" ;;
+        esac
+        stop_timer
+        mkdir -p "$(dirname "$TRY")"
+        if [ "$what" = fixed ]; then
+            (umask 077; yaml_fixed "$addr" "$gw" "$dns" > "$TRY.new")
+        else
+            (umask 077; yaml_auto > "$TRY.new")
+        fi
+        mv "$TRY.new" "$TRY"
+        printf 'mode=%s\naddress=%s\ngateway=%s\ndns=%s\nuntil=%s\n' "$what" "$addr" "$gw" "$dns" \
+            "$(( $(date +%s) + TRY_S ))" > "$RUN/try.new"
+        chmod 644 "$RUN/try.new"
+        mv "$RUN/try.new" "$RUN/try"
+        # The undo first: a change is never applied without the timer that takes it back
+        if ! systemd-run --quiet --collect --on-active=$TRY_S --unit=$TIMER "$SELF" undo; then
+            rm -f "$TRY" "$RUN/try"
+            fail "the 2-minute undo could not be set up, so nothing was changed"
+        fi
+        if [ "$what" = fixed ]; then
+            log "trying the fixed address $addr (gateway $gw, DNS $dns): undone in ${TRY_S} s unless kept"
+        else
+            log "trying automatic: undone in ${TRY_S} s unless kept"
+        fi
+        if ! apply; then
+            stop_timer
+            rm -f "$TRY" "$RUN/try"
+            apply || true
+            fail "netplan refused the setting: nothing was changed"
+        fi
+        status
+        ;;
+    keep)
+        [ -s "$RUN/try" ] || fail "no change is being tried (it may have been undone already)"
+        stop_timer
+        what=$(val mode "$RUN/try")
+        if [ "$what" = fixed ]; then
+            cp "$TRY" "$KEPT.new"
+            chmod 600 "$KEPT.new"
+            mv "$KEPT.new" "$KEPT"
+            grep -v '^until=' "$RUN/try" | grep -v '^mode=' > "$DIR/kept.new"
+            chmod 644 "$DIR/kept.new"
+            mv "$DIR/kept.new" "$DIR/kept"
+        else
+            rm -f "$KEPT" "$DIR/kept"
+        fi
+        rm -f "$TRY" "$RUN/try"
+        netplan generate                        # the same setting as the one running: nothing to apply
+        sync
+        if [ "$what" = fixed ]; then
+            log "kept: the fixed address $(val address "$DIR/kept")"
+        else
+            log "kept: automatic"
+        fi
+        status
+        ;;
+    undo)
+        if [ -s "$RUN/try" ]; then
+            systemctl stop "$TIMER.timer" 2>/dev/null || true    # (not the service: this may be it)
+            rm -f "$TRY" "$RUN/try"
+            apply || log "undo: netplan / networkd failed, see the journal"
+            log "the change being tried was undone: back to the kept setting"
+        fi
+        status
+        ;;
+    auto)
+        stop_timer
+        rm -f "$TRY" "$RUN/try" "$KEPT" "$DIR/kept"
+        apply || fail "netplan / networkd failed, see the journal"
+        sync
+        log "automatic (from the front panel)"
+        status
+        ;;
+    *) echo "usage: rcb-network status | try auto | try fixed ADDRESS/PREFIX [GATEWAY] [DNS] | keep | undo | auto" >&2
+       exit 2 ;;
+esac

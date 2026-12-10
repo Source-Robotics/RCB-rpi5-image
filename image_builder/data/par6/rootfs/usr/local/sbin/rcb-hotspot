@@ -5,13 +5,15 @@
 #
 #   rcb-hotspot status     key=value lines: state (on, off, starting or failed), ssid, password, address, clients
 #   rcb-hotspot on | off   switches it, and keeps the choice for the next start
+#   rcb-hotspot newpass    a new password (the dashboard's "New password"): whoever had joined has to join again
 #   rcb-hotspot boot       at the start (rcb-hotspot.service): on again if it was on
 #   rcb-hotspot shutdown   at a clean shutdown (the same service): the start got through
 #
 # Runs as root. /etc/sudoers.d/20-rcb-hotspot lets the robot's user run it without a password: the front panel runs
 # it through sudo -n.
 # The network's name is the box's own (par6-xxxx). Its WPA2 password is made the first time the hotspot is switched
-# on, one per box, kept here (root only) and shown on the front panel, so only someone at the box can read it.
+# on, one per box, kept here (root only) and shown on the front panel and in the dashboard's Network card (whoever can
+# open the dashboard can already move the arm). "newpass" makes another.
 # The box hands out addresses 10.42.0.10 to .59 and no router: a phone keeps its mobile data and a laptop its other
 # network, and nothing is forwarded between the hotspot and the Ethernet port.
 # hostapd runs as rcb-hotspot-ap.service; the address and the address server are systemd-networkd's
@@ -137,6 +139,17 @@ case "${1:-}" in
         stop
         status
         ;;
+    newpass)
+        # Someone who should no longer join had the password: a new one, and the hotspot restarted with it if on
+        rm -f "$DIR/password"
+        password > /dev/null
+        sync
+        if [ -e "$DIR/enabled" ]; then
+            start
+        fi
+        logger -t rcb-hotspot "a new hotspot password was made" 2>/dev/null || true
+        status
+        ;;
     boot)
         # A start that froze the box must not freeze it again at every start: the mark is made before the hotspot
         # starts and taken away a minute later. Found at a start, it means the last start with the hotspot did not
@@ -160,5 +173,5 @@ case "${1:-}" in
         # this). Only a freeze or a power cut leaves the mark behind.
         rm -f "$DIR/boot-try"
         ;;
-    *) echo "usage: rcb-hotspot status | on | off | boot | shutdown" >&2; exit 2 ;;
+    *) echo "usage: rcb-hotspot status | on | off | newpass | boot | shutdown" >&2; exit 2 ;;
 esac
