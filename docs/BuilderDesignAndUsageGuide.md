@@ -1,6 +1,11 @@
 Image builder design and usage guide
 ====================================
 
+> This is the guide to the builder written by the project this repository is based on,
+> [ros-realtime/ros-realtime-rpi4-image](https://github.com/ros-realtime/ros-realtime-rpi4-image). The builder works
+> as it describes. Its examples name profiles this repository no longer carries (`jammy-rt`, `jammy-rt-humble`,
+> `example-cross-compile`): they are in the original repository. This repository's profiles are `noble-rt` and `par6`.
+
 Before reading this, please make sure you read the README of the project.
 
 Overview

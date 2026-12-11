@@ -22,9 +22,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # noble-rt: the real-time Ubuntu 24.04 image alone (no ROS layer).
-        # par6:     noble-rt plus the RCB robot box layer (image_builder/data/par6).
-        target: [noble-rt, par6]
+        # par6: the real-time Ubuntu 24.04 base (noble-rt) plus the RCB robot box layer (image_builder/data/par6).
+        # The base alone is no longer built here (2026-12-11): nothing uses that image; `make noble-rt` still makes it.
+        target: [par6]
     # A fixed runner version: the build needs /usr/bin/qemu-aarch64-static from
     # this release's qemu-user-static package.
     runs-on: ubuntu-24.04
