@@ -13,6 +13,7 @@
 #   - the box's own Wi-Fi hotspot (hostapd), off until it is switched on at the front panel
 #   - a fixed Ethernet address and the box's name can be set from the dashboard (rcb-network)
 #   - the dashboard also on port 80 (http://par6-xxxx.local, no ":8081")
+#   - cyclictest (rt-tests), to measure the box's real-time latency
 # The runtime itself goes in later, from its release bundle: phase2-host copies the bundle in, phase2-target
 # installs it with the runtime's own updater.
 
@@ -82,6 +83,16 @@ systemctl enable rcb-hotspot.service
 printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/rcb-hotspot\n' "$RCB_USER" > /etc/sudoers.d/20-rcb-hotspot
 chmod 440 /etc/sudoers.d/20-rcb-hotspot
 visudo -cf /etc/sudoers.d/20-rcb-hotspot
+# The front panel reads the hotspot's status every 5 s (RCB-Runtime utility/hotspot.py), and sudo wrote 3 lines to the
+# log for each read: about 44,000 a day, so that `journalctl -u autorun.service` showed little else (seen on the first
+# control box with this image, 2026-12-11). That one command is no longer logged; switching on and off still is.
+cat > /etc/sudoers.d/22-rcb-quiet << 'EOF'
+# The hotspot status the front panel and the dashboard read every 5 s: not written to the log (3 lines a read)
+Cmnd_Alias RCB_STATUS = /usr/local/sbin/rcb-hotspot status
+Defaults!RCB_STATUS !log_allowed, !pam_session
+EOF
+chmod 440 /etc/sudoers.d/22-rcb-quiet
+visudo -cf /etc/sudoers.d/22-rcb-quiet
 
 # The Ethernet address, automatic or fixed, set from the dashboard; a change is undone after 2 minutes unless kept
 # (rootfs/: rcb-network; the user, 2026-12-10). The front panel puts it back to automatic. Before a fixed address is
@@ -98,6 +109,11 @@ visudo -cf /etc/sudoers.d/21-rcb-network
 # (rootfs/: etc/rcb/web-port.nft, rcb-web-port.service: port 80 is redirected to 8081 in a table of its own).
 apt-get install -y nftables
 systemctl enable rcb-web-port.service
+
+# cyclictest, to measure a box's real-time latency the same way as on the reference robot, whose image had it (the
+# user, 2026-12-11). rt-tests is about 1 MB; stress-ng, the load the measurement runs under, is left out: it needs
+# 196 MB of graphics libraries (tried on a control box). The runtime uses neither.
+apt-get install -y --no-install-recommends rt-tests
 
 # clean up to reduce image size
 apt-get clean
