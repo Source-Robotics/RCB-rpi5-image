@@ -52,7 +52,7 @@ long as it is set.
 |---|---|
 | **System** | Ubuntu 24.04.2 LTS (arm64) with the real-time kernel `6.8.4-rt11` (PREEMPT_RT). The kernel and boot firmware packages are held: `apt upgrade` does not replace them. No automatic package updates. |
 | **Real-time settings** | No limit on real-time tasks (`sched_rt_runtime_us = -1`), memory compaction off, the robot's service allowed `SCHED_FIFO 99` and locked memory. The runtime puts its control loop alone on core 3 and the CAN chip's interrupt alone on core 2. |
-| **The runtime** | An [RCB-Runtime](https://github.com/Source-Robotics/RCB-Runtime) release, installed by its own updater as a box installs an update; its Python 3.11 environment; the PAR6 description package. `autorun.service` starts it at power-on. |
+| **The runtime** | An [RCB-Runtime](https://github.com/Source-Robotics/RCB-Runtime) release, installed by its own updater as a box installs an update; its Python 3.11 environment; the PAR6 description package. `autorun.service` starts it at power-on. Its shared memory stays when the `robot` user logs out (logind's `RemoveIPC=no`). |
 | **Updates** | From the dashboard: download a new runtime release from the public link, or upload the file on a network without internet. No GitHub account needed. A new Ubuntu or kernel comes as a new image; "Save this box" carries the box's own data over. |
 | **Network** | Ethernet from the router, or an address of its own when none answers; a fixed address can be set in the dashboard, and the box checks that no other device has it. The dashboard on port 80 and 8081. The box's own Wi-Fi hotspot, off until switched on. |
 | **Tools** | `cyclictest` (rt-tests), `can-utils`, `i2c-tools`. |
