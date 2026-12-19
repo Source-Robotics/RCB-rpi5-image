@@ -169,7 +169,7 @@ echo "runtime: $BUNDLE_ID, installed in $RCB_RUNTIME_DIR by phase2-target"
 # image without it, 2026-12-09). Checked here: the two URDFs the jaw view reads, and the version.
 PKG="$UNPACKED/description/par6_description"
 [ -f "$PKG/package.xml" ] && [ -d "$PKG/meshes" ] || fail "$BUNDLE_NAME has no description package (package.xml, meshes)"
-for urdf in par6_msg.urdf par6_ssg48.urdf; do       # gui_jaw_view.py, URDF_OF
+for urdf in par6_msg.urdf par6_ssg48_stock.urdf; do       # gui_jaw_view.py, URDF_OF (the SSG48's stock jaws since 5.0.0)
   [ -f "$PKG/$urdf" ] || fail "the description package has no $urdf"
 done
 PKG_VERSION="$(sed -n 's:.*<version>[[:space:]]*\([^<[:space:]]*\)[[:space:]]*</version>.*:\1:p' "$PKG/package.xml" | head -1)"
